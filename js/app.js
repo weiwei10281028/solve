@@ -591,12 +591,13 @@ function appendSolveModeTag(text) {
 
 function hasSolveInput() {
   const textQ = document.getElementById('textQuestionInput')?.value.trim() || '';
-  return !!(imgDataURLs.length || textQ);
+  return !!(textQ || (imgDataURLs.length && imgDataURLs.every(item => item.dataUrl)));
 }
 
 function updateSolveButtonState() {
   const btn = document.getElementById('solveBtn');
-  if (btn) btn.disabled = busy || !hasSolveInput();
+  const imageLoading = imgDataURLs.some(item => !item.dataUrl);
+  if (btn) btn.disabled = busy || imageLoading || !hasSolveInput();
 }
 
 function refreshPreviewUI() {
@@ -666,19 +667,67 @@ function addImage(file) {
     if (imgDataURLs.length >= MAX_IMAGES) toast(`最多上傳 ${MAX_IMAGES} 張圖片`);
     return;
   }
-  const index = imgDataURLs.length;
-  const defaultName = file.name || (index ? '貼上的圖片（2）' : '貼上的圖片');
-  imgDataURLs.push({ dataUrl: '', name: defaultName });
-  const reader = new FileReader();
-  reader.onload = e => {
-    imgDataURLs[index] = { dataUrl: e.target.result, name: defaultName };
-    refreshPreviewUI();
+  const item = { dataUrl: '', name: file.name || '題目圖片', loading: true };
+  imgDataURLs.push(item);
+  refreshPreviewUI();
+  updateSolveButtonState();
+  prepareImageForApi(file).then(dataUrl => {
+    if (!imgDataURLs.includes(item)) return;
+    item.dataUrl = dataUrl;
+    item.loading = false;
     apiMessages = [];
     clearThreads();
     document.getElementById('chatInputWrap').classList.remove('show');
+    refreshPreviewUI();
     updateSolveButtonState();
-  };
-  reader.readAsDataURL(file);
+  }).catch(error => {
+    if (!imgDataURLs.includes(item)) return;
+    imgDataURLs = imgDataURLs.filter(candidate => candidate !== item);
+    refreshPreviewUI();
+    updateSolveButtonState();
+    toast(`圖片讀取失敗：${error?.message || '請重新選取圖片'}`);
+  });
+}
+
+async function prepareImageForApi(file) {
+  const maxDimension = 2200;
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  } catch (_) {
+    bitmap = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('瀏覽器無法讀取此圖片格式'));
+      reader.onload = () => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error('圖片格式不支援或檔案已損壞'));
+        image.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+  const width = bitmap.width || bitmap.naturalWidth;
+  const height = bitmap.height || bitmap.naturalHeight;
+  if (!width || !height) throw new Error('圖片尺寸無法辨識');
+  const scale = Math.min(1, maxDimension / Math.max(width, height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  const context = canvas.getContext('2d', { alpha: false });
+  if (!context) throw new Error('無法處理圖片');
+  context.fillStyle = '#fff';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close?.();
+  const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.84));
+  if (!blob) throw new Error('圖片壓縮失敗');
+  return await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('壓縮後圖片讀取失敗'));
+    reader.onload = () => resolve(reader.result);
+    reader.readAsDataURL(blob);
+  });
 }
 
 function clearAll() {
@@ -960,6 +1009,10 @@ function chatKeydown(e) {
 
 async function startSolve() {
   if (busy || !hasSolveInput()) return;
+  if (imgDataURLs.some(item => !item.dataUrl)) {
+    toast('圖片仍在處理，請稍候再開始解題');
+    return;
+  }
   const activeSolveEpoch = ++solveEpoch;
 
   const textQuestion = document.getElementById('textQuestionInput').value.trim();
@@ -1044,7 +1097,7 @@ async function startSolve() {
     const analysisReply = await callAPI(cfg, analysisMessages, window.QuestionAnalysisPrompt.SYSTEM, {
       temperature: 0.25,
       maxOutputTokens: 512,
-      timeoutMs: 45000,
+      timeoutMs: hasImage ? 90000 : 45000,
       maxContinue: 0,
       tokenStage: 'question_analysis',
       responseFormat: {
@@ -1138,7 +1191,7 @@ async function startSolve() {
     const mainGenerationOptions = {
       temperature: 0.25,
       maxOutputTokens: 4096,
-      timeoutMs: 120000,
+      timeoutMs: hasImage ? 180000 : 120000,
       maxContinue: 0,
       tokenStage: 'main_solve',
       responseFormat: {
