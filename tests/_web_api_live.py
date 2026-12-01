@@ -18,7 +18,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 API_KEY = os.environ.get('GEMINI_API_KEY', '').strip()
 BASE = os.environ.get('SOLVE_BASE', 'http://127.0.0.1:18080')
 TIMEOUT_MS = int(os.environ.get('SOLVE_TIMEOUT_MS', '300000'))
-MODEL = os.environ.get('SOLVE_MODEL', 'gemini-3.5-flash').strip()
+MODEL = os.environ.get('SOLVE_MODEL', 'gemini-4-hydrogen').strip()
 RETRIES = int(os.environ.get('SOLVE_RETRIES', '3'))
 RETRY_WAIT_S = int(os.environ.get('SOLVE_RETRY_WAIT_S', '45'))
 

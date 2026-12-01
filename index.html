@@ -45,8 +45,8 @@
         <div class="preview-wrap" id="prevWrap2"><button type="button" class="preview-remove-btn" id="previewRemove1" onclick="removeImage(1)" title="移除此圖" aria-label="移除第 2 張圖片" hidden>×</button><button type="button" class="preview-download-btn" id="previewDownload1" onclick="downloadImage(1)" title="下載原圖" aria-label="下載第 2 張圖片" hidden>↓</button><button type="button" class="preview-btn" id="previewBtn2" onclick="openLightbox(1)" title="點擊放大"><img class="preview-img" id="prevImg2" src="" alt="題目預覽（圖 2）"><span class="preview-zoom-hint">點擊放大</span></button><p class="preview-name" id="prevName2"></p></div>
         <button class="btn-ghost studio-clear-all" type="button" onclick="clearAll()">清除</button>
       </div>
-      <div class="field-group reference-answer-field"><label class="field-label" for="answerInput">參考答案（選填）</label><div class="reference-answer-controls"><input type="text" class="question-input" id="answerInput" placeholder="例：(E)、3.A、5.CD、2.42 mol…" autocomplete="off"><label class="option-toggle reference-answer-toggle" for="refAnswerCheckToggle"><input type="checkbox" id="refAnswerCheckToggle"><span class="option-toggle-ui" aria-hidden="true"></span><span class="option-toggle-label">加強核對</span></label></div><p class="field-hint">可填單題選項或數值；多題可寫 <strong>3.A、5.CD</strong>。勾選「加強核對」時，AI 會先完成計算與驗算，再比較參考答案；若答案與題目條件矛盾，仍以正確推導為準並標示警告。</p></div>
-      <div class="field-group question-number-field"><label class="field-label" for="questionNumberInput">題號（選填）</label><input type="text" class="question-input" id="questionNumberInput" placeholder="例：3、5（留空則解最上方的完整題目）" inputmode="numeric" autocomplete="off"><p class="field-hint">填入一個或多個題號時，只解指定題目；多題請以頓號、逗號或空格分隔。</p></div>
+      <div class="field-group reference-answer-field"><label class="field-label" for="answerInput">參考答案（選填）</label><div class="reference-answer-controls"><input type="text" class="question-input" id="answerInput" placeholder="例：(E)、3.A、5.CD、2.42 mol…" autocomplete="off"><label class="option-toggle reference-answer-toggle" for="refAnswerCheckToggle"><input type="checkbox" id="refAnswerCheckToggle"><span class="option-toggle-ui" aria-hidden="true"></span><span class="option-toggle-label">答案導向詳解</span></label></div><p class="field-hint">可填單題選項或數值；多題可寫 <strong>3.A、5.CD</strong>。勾選「答案導向詳解」時，會將填入答案視為確認答案，先從答案建立概念與題目證據，再撰寫並審核詳解；若題目無法支持則警告，不編造理由。</p></div>
+      <div class="field-group question-number-field"><label class="field-label" for="questionNumberInput">題號（選填）</label><input type="text" class="question-input" id="questionNumberInput" placeholder="例：3、5（留空且有圖片時只解最上方一題）" inputmode="numeric" autocomplete="off"><p class="field-hint">填入一個或多個題號時，只解指定題目；未指定題號或題數時，圖片只解由上至下第一個完整題目。</p></div>
     </section></div>
     <details class="studio-advanced studio-note"><summary><span><b>補充說明</b><small>補充題意或指定作答範圍</small></span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"></path></svg></summary><div class="studio-advanced-body"><div class="field-group"><label class="field-label" for="textQuestionInput">補充說明或者問題輸入（選填）</label><textarea class="question-input text-question-input" id="textQuestionInput" rows="4" placeholder="上傳圖片，或在此輸入／貼上題目"></textarea><p class="field-hint">有圖則以圖為主，可指定題號（如第 5 題）或選項，亦可補充說明缺少數據或資料，若無圖片可輸入文字說明問題</p></div></div></details>
     <details class="studio-advanced"><summary><span><b>進階設定</b><small>章節類型、作答格式、公式與計算偏好</small></span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"></path></svg></summary><div class="studio-advanced-body"><div class="studio-advanced-layout">
@@ -153,15 +153,15 @@
 
 <script src="https://cdn.jsdelivr.net/npm/mathjs@14.6.0/lib/browser/math.js"></script>
   <script src="js/solve-spec.js?v=20260722-formula"></script>
-  <script src="js/prompts.js?v=20260729-target-checks"></script>
-<script src="js/solution-core.js?v=20260730-clean-asciimath"></script>
+  <script src="js/prompts.js?v=20260911-answer-guided"></script>
+<script src="js/solution-core.js?v=20260911-notation-repair"></script>
 <script src="js/structures-bundle.js?v=20260722-formula"></script>
 <script src="https://cdn.jsdelivr.net/npm/smiles-drawer@2.1.7/dist/smiles-drawer.min.js"></script>
 <script src="js/chem-structure.js?v=20260722-formula"></script>
-  <script src="js/ascii-solution-render.js?v=20260726-equilibrium-arrow-render-fix"></script>
+  <script src="js/ascii-solution-render.js?v=20260911-notation-repair"></script>
   <script src="js/token-audit-dev.js?v=20260726-token-audit"></script>
 <script src="js/api.js?v=20260729-analysis-memo-fix"></script>
-  <script src="js/app.js?v=20260729-fast-output"></script>
+  <script src="js/app.js?v=20260911-answer-guided"></script>
 <script src="js/studio-layout.js?v=20260722-static"></script>
 <script>
   (() => {

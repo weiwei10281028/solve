@@ -51,7 +51,10 @@
 
   // AI 偶爾把水溶態寫成 ^(aq)；本詳解固定將其排為化學式下標。
   function normaliseAsciiMath(value) {
-    return normaliseInlineDivisions(String(value || '')
+    const canonical = typeof global.SolutionCore?.normalizeScientificNotation === 'function'
+      ? global.SolutionCore.normalizeScientificNotation(value)
+      : String(value || '');
+    return normaliseInlineDivisions(canonical
       // 顯示端容錯：即使模型誤用 Unicode 箭頭，也統一交給 AsciiMath。
       .replace(/\s*(?:⇌|↔|⇄|⟷|<->|<=>|\\leftrightarrow|\\rightleftharpoons)\s*/g, ' rightleftharpoons ')
       .replace(/\s*[→⟶]\s*/g, ' -> ')

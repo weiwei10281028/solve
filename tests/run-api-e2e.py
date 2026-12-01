@@ -14,7 +14,7 @@ OUT = ROOT / 'tests' / 'fixtures'
 OUT.mkdir(parents=True, exist_ok=True)
 
 API_KEY = sys.argv[1] if len(sys.argv) > 1 else ''
-MODEL = 'gemini-3.5-flash'
+MODEL = 'gemini-4-hydrogen'
 
 QUESTIONS = {
     'acid-strength': """【題目】

@@ -58,9 +58,15 @@ const followupStart = app.indexOf('async function sendFollowUp()');
 const followupFlow = app.slice(followupStart, app.indexOf('onProviderChange();', followupStart));
 assert(/getSystemPromptForFollowUp/.test(prompts) && /SolutionCore\?\.buildSystem\?\.\(\)/.test(prompts), '追問未沿用首次作答的格式規則');
 assert(/responseFormat/.test(followupFlow) && /APPLICATION_JSON/.test(followupFlow) && /buildSolveResponseSchema\(\)/.test(followupFlow), '追問未要求與首次作答相同的結構化回覆');
-assert(/SolutionCore\.prepare\(rawReply\)/.test(followupFlow) && /fillFollowupReply\(block, prepared\.document\)/.test(followupFlow), '追問未經既有正規化與渲染管線');
+assert(/SolutionCore\.prepare\(rawReply, followupPrepareOptions\)/.test(followupFlow) && /repairNotationIfNeeded/.test(followupFlow) && /fillFollowupReply\(block, prepared\.document\)/.test(followupFlow), '追問未經既有正規化與渲染管線');
 assert(/hasImage \|\| hasExplicitChoiceOptions/.test(app) && !/\[A-E\]/.test(app.slice(app.indexOf('function hasExplicitChoiceOptions'), app.indexOf('function normalizeNumericExpression'))), '主解題仍以 A–E 限制選項分析或會刪除圖片題的 choice');
-assert(/若原題文字或圖片中有選項，必須以原標籤逐項輸出 choice 並分析/.test(prompts), '解題提示未要求有選項時逐項分析且保留原標籤');
+assert(/【預設範圍】未指定題號或題數；只解圖片中由上至下第一個完整題目/.test(app), '圖片未指定範圍時未固定只解最上方完整題目');
+assert(/function getQuestionNumberScope\(hasImage = false, supplement = ''\)/.test(app) && /parseRequestedSolveScope\(supplement\)/.test(app), '圖片題範圍未區分指定題號或預設範圍');
+assert(/mode: 'count'/.test(prompts) && /只解由上至下的前/.test(prompts), '題數指定未被保留為明確範圍');
+assert(/buildNotationRepairSchema/.test(app) && /tokenStage: 'notation_repair'/.test(app) && /maxContinue: 0/.test(app), '上下標局部修復未限制為單次短請求');
+assert(/notationAudit/.test(app) && /applyNotationPatches/.test(app) && /content_changed/.test(fs.readFileSync(path.join(root, 'js', 'solution-core.js'), 'utf8')), '上下標修復缺少本機稽核與內容不變驗證');
+assert(/若原題文字或圖片中有選項，必須以原標籤逐項輸出 choice 並直接判斷正誤；choice 文字不要重述選項原文/.test(prompts), '解題提示未要求直接判斷且避免重述選項');
+assert(!/若原題文字或圖片中有選項，必須以原標籤逐項輸出 choice 並分析；/.test(prompts), '解題提示仍保留會誘發重述的舊選項要求');
 assert(!/js\/render\.js/.test(index) && !/katex\.min\.js/.test(index) && !/formula-tools\.js/.test(index), '舊詳解依賴仍被載入');
 assert(/background-image: none/.test(board) && /am-display-scroll mjx-frac mjx-frac/.test(board), '深色網格或分式樣式缺失');
 assert(/family=Iansui/.test(index) && /--font:\s*'Noto Sans TC'/.test(appCss) && /--font-ui:\s*"Noto Sans TC"/.test(studioCss), 'UI 字型應回到舊版 Noto，詳解字型資源仍保留給 board.css 使用');
@@ -165,6 +171,24 @@ assert(/`C_7H_\(14\)N_3`/.test(renderContext.window.AsciiSolutionRender.renderDo
   ],
   answer: 'C'
 })), '多位數元素下標未自動加括號');
+assert(/NH_3/.test(Core.calculation('NH3 = 17')) && /Al_2\(SO_4\)_3/.test(Core.calculation('Al2(SO4)3 = 342')), '裸化學式原子數未集中轉為下標');
+assert(/SO_4\^\{2-\}/.test(Core.calculation('SO_4^2-')) && /Fe\^\{2\+\}/.test(Core.calculation('Fe^2+')), '離子電荷未集中包成完整上標');
+assert(/x\^\{2\}/.test(Core.calculation('x^2 = 9')), '一般數學次方不應被當成下標');
+assert(/n_\{\\ce\{C_3H_8\}\}/.test(Core.calculation('n_(C_3H_8) = 1')), '物種量名未使用分組下標');
+const notationValid = Core.prepare(JSON.stringify({
+  blocks: [{ type: 'heading', text: '依據與推導' }, { type: 'calculation', expression: 'K_sp = x^2' }, { type: 'calculation', expression: 'ΔH_rxn = -10' }], answer: ''
+}), { notationEvidence: 'Ksp ΔH' });
+assert(notationValid.ok && !notationValid.notationAudit.repairable, '合法科學記號被誤判為需修復');
+const notationBad = Core.prepare(JSON.stringify({
+  blocks: [{ type: 'heading', text: '依據與推導' }, { type: 'calculation', expression: 'H_cal = 68/2' }], answer: ''
+}), { notationEvidence: 'H2 CH4' });
+assert(notationBad.ok && notationBad.notationAudit.repairable && notationBad.notationAudit.issues[0].code === 'invented_species_label', '含糊物種代號未被稽核');
+assert(!Core.auditScientificNotation(notationBad.document, 'H_cal').repairable, '原題明列的物種標記不應被誤判');
+const notationBlockIndex = notationBad.notationAudit.issues[0].blockIndex;
+const notationPatch = Core.applyNotationPatches(notationBad.document, [{ blockIndex: notationBlockIndex, field: 'expression', text: 'H_2 = 68/2' }], { notationEvidence: 'H2' });
+assert(notationPatch.ok && /H_2/.test(notationPatch.document.blocks[notationBlockIndex].expression), '合法局部記號修復未被接受');
+assert(!Core.applyNotationPatches(notationBad.document, [{ blockIndex: notationBlockIndex, field: 'expression', text: 'H_2 = 69/2' }], { notationEvidence: 'H2' }).ok, '局部修復不應改變數值');
+assert(!Core.applyNotationPatches(notationBad.document, [{ blockIndex: notationBlockIndex, field: 'expression', text: 'H_3 = 68/2' }], { notationEvidence: 'H2' }).ok, '局部修復不得引入原題沒有的物種');
 const tolerantResultHtml = renderContext.window.AsciiSolutionRender.renderDocument({
   blocks: [
     { type: 'heading', text: '結果' },
@@ -181,14 +205,19 @@ assert(/題意只用一兩句簡述核心考點、主要定義或定律與所求
 assert(/不可列已知量、設未知數、代入數字、寫方程式或推導/.test(Core.buildSystem()), '題意未禁止承載推導內容');
 assert(/原題條件與必要判斷須放在「依據與推導」中使用/.test(Core.buildSystem()), '題意省略的條件未要求移到依據與推導');
 assert(/中文說明寫 paragraph；calculation 只放一條完整 AsciiMath 算式/.test(Core.buildSystem()), '推導未分開中文說明與完整算式');
-assert(/公式量名只用拉丁字母與下標，如 n_A、W_A；化學式作下標須分組，如 P_\(H_2O\)，不可寫 P_H_2O；數字與單位留空格/.test(Core.buildSystem()), '公式未限制化學式下標與單位間距');
+assert(/物種與選項標記須忠於原題，不得自行改名/.test(Core.buildSystem()), '主提示詞未要求物種與選項標記忠於原題');
+assert(!/公式量名只用拉丁字母與下標，如/.test(Core.buildSystem()), '主提示詞仍含冗長格式規則');
 assert(/不可把同一等式拆成零碎區塊或讓等號單獨成行/.test(Core.buildSystem()), '推導未限制零碎等式');
 assert(/已有直接比例或守恆式時，不再引入額外未知量或重算同一量/.test(Core.buildSystem()), '推導未要求使用最短等價關係');
 assert(/先依 TARGET\/CHECKS 找出會影響子問或選項的共用關係與量，只計算必要者；在判斷前完成相關 CHECKS/.test(Core.buildSystem()), '第二段未把審題完成清單用於推導');
 assert(/共用結果若用於多個結論，先以適用的守恆、定義、單位或題圖條件核對一次/.test(Core.buildSystem()), '第二段未要求核對共用結果');
 assert(!/最多保留兩個等號|短等式鏈/.test(Core.buildSystem()), '主提示詞仍保留過度壓縮的計算格式限制');
 assert(/比較、排序、比例、百分率或速率題，須列出足以判定正誤的量或關係/.test(Core.buildSystem()), '主提示詞未要求比較題的判定依據');
-assert(/依據與推導保留必要的原理、計算與結果/.test(Core.buildSystem()) && /選項分析逐項判正誤並以已完成的關係、數值或條件說明依據/.test(Core.buildSystem()), '主提示詞未保留推導與逐項選項分析');
+assert(/依據與推導保留必要的原理、計算與結果/.test(Core.buildSystem()) && /選項分析逐項給出正誤與最必要依據，不重複選項內容/.test(Core.buildSystem()), '主提示詞未保留推導與精簡選項分析');
+assert(!/選項分析逐項判正誤並以已完成的關係、數值或條件說明依據/.test(Core.buildSystem()), '主提示詞仍保留舊版冗長選項分析要求');
+assert(/ORDER、GATE、CHECK 與 FORBID 都是必須執行的核對條件/.test(Core.buildSystem()), '主提示詞未把卡片規則設為必做核對');
+assert(/門檻未通過時，停止所有依賴該門檻的後續計算/.test(Core.buildSystem()), '主提示詞未禁止門檻失敗後繼續外推');
+assert(/簡單題只保留直接依據與必要算式；多步、易混淆或多選題保留完整關鍵推導/.test(Core.buildSystem()), '主提示詞未依題目複雜度彈性精簡');
 
 const promptContext = { window: { SolutionCore: Core } };
 vm.runInNewContext(prompts, promptContext);
@@ -198,6 +227,7 @@ assert(/CARD=<下列標題/.test(promptContext.window.QuestionAnalysisPrompt.SYS
 assert(/液柱壓差與定溫封閉氣體/.test(promptContext.window.QuestionAnalysisPrompt.SYSTEM) && /密閉容器液氣共存與 P-T 圖/.test(promptContext.window.QuestionAnalysisPrompt.SYSTEM), '第一段審題缺少氣體卡片標題');
 assert(/非揮發性溶液蒸氣壓平衡/.test(promptContext.window.QuestionAnalysisPrompt.SYSTEM), '第一段審題缺少溶液蒸氣壓平衡卡片標題');
 assert(/FACTS:/.test(promptContext.window.QuestionAnalysisPrompt.SYSTEM) && /TARGET:/.test(promptContext.window.QuestionAnalysisPrompt.SYSTEM) && /CHECKS:/.test(promptContext.window.QuestionAnalysisPrompt.SYSTEM), '第一段審題缺少事實、目標或完成清單欄位');
+assert(/ANSWER_BASIS:/.test(promptContext.window.QuestionAnalysisPrompt.SYSTEM) && /答案本身不是證據/.test(promptContext.window.QuestionAnalysisPrompt.SYSTEM), '第一段審題未要求由確認答案建立概念與證據鏈');
 assert(/CHECKS 不重抄選項、不寫公式或答案/.test(promptContext.window.QuestionAnalysisPrompt.SYSTEM), '第一段審題未限制完成清單的內容');
 assert(/不重抄題目、不解題、不列答案/.test(promptContext.window.QuestionAnalysisPrompt.SYSTEM), '第一段審題仍會重抄題目或提前解題');
 assert(!/ROUTE=primary:/.test(promptContext.window.QuestionAnalysisPrompt.SYSTEM) && !/GATE:先判條件/.test(promptContext.window.QuestionAnalysisPrompt.SYSTEM), '第一段審題仍混入路由代號或卡片規則');
@@ -209,6 +239,40 @@ const recoveredQuestionAnalysis = promptContext.window.parseQuestionAnalysis(
   '審題結果如下：\n```json\n{"memo":"CARD=化學計量與限量試劑\\nFACTS=反應物質量與係數已確認\\nTARGET=找出錯誤選項\\nCHECKS=限量試劑、理論產量與剩餘量"}\n```'
 );
 assert(/CARD=化學計量與限量試劑/.test(recoveredQuestionAnalysis?.memo), '審題 JSON 夾帶前後文字時未能安全解析');
+
+const routedCardCases = [
+  ['秒錶/碘鐘', /ORDER:n=C_stock\*V_stock -> limiting\/color_gate -> rate\/time/],
+  ['酸鹼計算', /ORDER:n=C\*V\*equiv -> neutralize\/region/],
+  ['化學平衡', /post-disturbance Q -> compare Q\/K/],
+  ['溶度積與沉澱', /post-mixing free ions -> compare Qsp\/Ksp/],
+  ['氧化還原與電化學', /anode永遠oxidation；cathode永遠reduction/],
+  ['化學計量與限量試劑', /convert to moles -> compare n\/coefficient/],
+  ['熱化學', /align direction\/scale\/phase/],
+  ['有機官能基檢驗', /單一陽性現象只支持一類結構或還原性/],
+  ['有機酸衍生物與聚合', /酯\+NH3\/amine時副產alcohol/],
+  ['兩種金屬氧化物與原子量', /A\/x = frac\(8\(1-O%\)\)\(O%\)/],
+  ['液柱壓差與定溫封閉氣體', /同水平面壓力/],
+  ['水上集氣', /P_dry gas=P_total-P_H2O/],
+  ['密閉容器液氣共存與 P-T 圖', /液體耗盡後才可用固定 n 的 P\/T/],
+  ['氣體狀態變化', /n 改變時不可直接套/],
+  ['氣體分子運動與速率分布', /分布曲線面積代表總粒子數/],
+  ['氣球浮力與氣體密度', /球皮重量與內部氣體重量/],
+  ['非揮發性溶液蒸氣壓平衡', /水莫耳分率相等/],
+  ['通用單題核對', /資訊不足不可補猜/]
+];
+routedCardCases.forEach(([title, marker]) => {
+  const card = promptContext.window.buildSelectedAuditCardBlock(`CARD=${title}\nFACTS=測試資料`);
+  assert(card.startsWith(`CARD=${title}\n`), `「${title}」的選卡標題與權威卡標題不一致`);
+  assert(marker.test(card), `正式路徑的「${title}」卡缺少權威規則：${marker}`);
+});
+assert(/const AUDIT_CARDS = Object\.freeze/.test(prompts) && !/ROUTE_AUDIT_CARDS/.test(prompts), '卡片仍有第二套路由目錄');
+const rescuedClockCard = promptContext.window.buildLocalAuditCardBlock(
+  '此為碘鐘反應，混合 IO3-、HSO3- 與澱粉後判斷何時變藍。',
+  'CARD=通用單題核對\nFACTS=已知濃度與體積'
+);
+assert(/COLOR_GATE:/.test(rescuedClockCard) && !/CARD=通用單題核對/.test(rescuedClockCard), '文字題被誤分通用卡時未由本機辨識救回秒錶權威卡');
+const twoCardsOnly = promptContext.window.buildSelectedAuditCardBlock('CARD=氧化還原與電化學、化學平衡、熱化學');
+assert((twoCardsOnly.match(/^CARD=/gm) || []).length === 2 && !/CARD=熱化學/.test(twoCardsOnly), '卡片路由未維持最多兩張或順序不穩定');
 const vaporCardMemo = 'CARD=非揮發性溶液蒸氣壓平衡\nFACTS=密閉容器內有多杯非揮發性溶液\nTARGET=比較平衡後溶劑量與初始蒸發趨勢\nCHECKS=液體是否耗盡、溶劑分配與初始蒸氣壓順序';
 const vaporAuditBlock = promptContext.window.buildSelectedAuditCardBlock(vaporCardMemo);
 assert(/CARD=非揮發性溶液蒸氣壓平衡/.test(vaporAuditBlock), '卡片標題未命中溶液蒸氣壓平衡短卡');
@@ -251,6 +315,20 @@ const twoStageUserText = promptContext.window.assembleSolveUserContent(
 assert(/【本題解題備忘錄｜僅供內部參考】/.test(twoStageUserText), '第二段未接收第一段備忘錄');
 assert(/【使用者啟用的進階設定】/.test(twoStageUserText), '第二段未納入進階設定');
 assert(/【待對齊參考答案】B/.test(twoStageUserText), '第二段未納入參考答案對齊');
+const answerGuidedAnalysisText = promptContext.window.buildQuestionAnalysisUserText(
+  '某反應有選項，請判斷正確者。',
+  { confirmedAnswer: 'C' }
+);
+assert(/【已確認答案】C/.test(answerGuidedAnalysisText) && /答案本身當作證據/.test(answerGuidedAnalysisText), '答案導向審題未收到確認答案且未禁止答案自證');
+const answerGuidedUserText = promptContext.window.assembleSolveUserContent(
+  '某反應有選項，請判斷正確者。',
+  'CARD=通用單題核對\nANSWER_BASIS=由反應條件與守恆關係建立判斷。',
+  '',
+  'C',
+  { answerGuided: true, mayHaveChoices: true }
+).fullText;
+assert(/【已確認答案】C/.test(answerGuidedUserText) && /先由答案反推成立所需的概念與題目證據/.test(answerGuidedUserText), '答案導向主解題未改為由答案重建概念');
+assert(!/【待對齊參考答案】C/.test(answerGuidedUserText), '答案導向主解題仍使用軟性對齊標記');
 const weakClockMemo = '(E) 主張：800 秒後變藍；必查：代入速率定律與時間反比關係。';
 const clockStem = '碘鐘反應，甲液含 IO3-，乙液含 HSO3- 與澱粉。混合 1 mL 甲液、15 mL 乙液及 4 mL 水，依式 5、6、7 判斷變藍時間。';
 const clockAuditBlock = promptContext.window.buildLocalAuditCardBlock(clockStem, weakClockMemo);
@@ -265,6 +343,10 @@ assert(/pH may affect rate/.test(clockAuditBlock), '秒錶通則卡未保留 pH 
 assert(/gate_fail => 不變藍\/time_NA/.test(clockAuditBlock), '秒錶通則卡未限制時間外推');
 assert(!/(?:^|\n)[A-E]:/.test(clockAuditBlock), '秒錶通則卡不得針對特定選項字母');
 assert(!/800/.test(clockAuditBlock), '秒錶通則卡不得含特定題目的秒數');
+const routedClockBlock = promptContext.window.buildSelectedAuditCardBlock('CARD=秒錶/碘鐘\nFACTS=已確認濃度與體積\nTARGET=判斷是否顯色及時間');
+const productionClockText = promptContext.window.assembleSolveUserContent(clockStem, 'CARD=秒錶/碘鐘', '', '', { localAuditCardBlock: routedClockBlock }).fullText;
+assert(/frac\(n_\(IO_3\^-\)\)\(n_\(HSO_3\^-\)\) > frac\(1\)\(3\)/.test(productionClockText), '正式 app 注入路徑未把秒錶顯色門檻送入第二段');
+assert(/gate_fail => 不變藍\/time_NA/.test(productionClockText), '正式 app 注入路徑未禁止門檻失敗後換算時間');
 const clockEnrichedUserText = promptContext.window.assembleSolveUserContent(clockStem, weakClockMemo, '', '', {}).fullText;
 assert(/CARD=秒錶\/碘鐘/.test(clockEnrichedUserText), '第二段組裝未自動附加秒錶通則卡');
 assert(!/CARD=酸鹼計算/.test(clockAuditBlock), '秒錶題不得只因 pH 字樣誤掛酸鹼通則卡');
@@ -341,16 +423,16 @@ assert(!/CARD=化學計量與限量試劑/.test(promptContext.window.buildLocalA
 assert(!/CARD=化學計量與限量試劑/.test(promptContext.window.buildLocalAuditCardBlock('判斷下列反應屬於化合反應或分解反應。', '')), '僅辨認反應類型不應掛化學計量卡');
 const gasCollectionStem = '氧氣以排水集氣法收集，量氣管內外液面不等高。已知大氣壓與水蒸氣壓，求乾燥氧氣的壓力與莫耳數。';
 const gasAuditBlock = promptContext.window.buildLocalAuditCardBlock(gasCollectionStem, 'TYPE=氣體與集氣；MUST=先修正液面壓差並扣水蒸氣壓');
-assert(/CARD=氣體與水上集氣/.test(gasAuditBlock), '水上集氣題未命中氣體卡');
+assert(/CARD=水上集氣/.test(gasAuditBlock), '水上集氣題未命中氣體卡');
 assert(/P_dry gas=P_total-P_H2O/.test(gasAuditBlock), '氣體卡未要求濕氣扣除水蒸氣壓');
 assert(/內外液面等高才P_total=P_atm/.test(gasAuditBlock), '氣體卡未限制液面等高才可令總壓等於大氣壓');
 assert(/管內液面高=>P_total<P_atm，低=>P_total>P_atm/.test(gasAuditBlock), '氣體卡未處理液面高低與壓力關係');
 assert(/P1V1\/T1=P2V2\/T2只限同一固定n/.test(gasAuditBlock), '氣體卡未限制綜合氣體定律的固定莫耳數前提');
 assert(/易溶於水或與水反應時/.test(gasAuditBlock), '氣體卡未提醒排水集氣適用性');
 assert(!/攝氏|273/.test(gasAuditBlock), '氣體卡不應塞入基本溫度換算提醒');
-assert(!/CARD=氣體與水上集氣/.test(promptContext.window.buildLocalAuditCardBlock('2H2 + O2 → 2H2O，求生成水的莫耳數。', '')), '非氣體狀態換算的單純計量題不應掛氣體卡');
-assert(!/CARD=氣體與水上集氣/.test(promptContext.window.buildLocalAuditCardBlock('氣體分子擴散速率與莫耳質量有何關係？', '')), '擴散速率題不應掛氣體卡');
-assert(!/CARD=氣體與水上集氣/.test(promptContext.window.buildLocalAuditCardBlock('氣相平衡中壓縮容器，判斷平衡移動方向。', '已知 Kp，比較 Q 與 K')), '氣相平衡壓力題不應掛氣體卡');
+assert(!/CARD=水上集氣/.test(promptContext.window.buildLocalAuditCardBlock('2H2 + O2 → 2H2O，求生成水的莫耳數。', '')), '非氣體狀態換算的單純計量題不應掛氣體卡');
+assert(!/CARD=水上集氣/.test(promptContext.window.buildLocalAuditCardBlock('氣體分子擴散速率與莫耳質量有何關係？', '')), '擴散速率題不應掛氣體卡');
+assert(!/CARD=水上集氣/.test(promptContext.window.buildLocalAuditCardBlock('氣相平衡中壓縮容器，判斷平衡移動方向。', '已知 Kp，比較 Q 與 K')), '氣相平衡壓力題不應掛氣體卡');
 const thermoStem = '以 Hess 定律將數條熱化學反應式相加，求目標反應的 ΔH，並注意 H2O(l) 與 H2O(g) 的差異。';
 const thermoAuditBlock = promptContext.window.buildLocalAuditCardBlock(thermoStem, 'TYPE=熱化學；MUST=先對齊目標反應方向、係數與物態再相加 ΔH');
 assert(/CARD=熱化學/.test(thermoAuditBlock), '熱化學題未命中專用通則卡');
@@ -366,35 +448,47 @@ assert(!/CARD=熱化學/.test(promptContext.window.buildLocalAuditCardBlock('已
 assert(!/CARD=熱化學/.test(promptContext.window.buildLocalAuditCardBlock('將 25°C 換成 K。', '')), '單純溫標換算不應掛熱化學卡');
 const organicTestStem = '比較烯、苯與酚加入溴水後的反應與現象，能否只憑褪色鑑別？';
 const organicTestAuditBlock = promptContext.window.buildLocalAuditCardBlock(organicTestStem, 'TYPE=有機反應；MUST=先辨認官能基與溴水條件，再判現象的證據強度');
-assert(/CARD=有機反應與官能基檢驗/.test(organicTestAuditBlock), '有機鑑別題未命中官能基檢驗卡');
+assert(/CARD=有機官能基檢驗/.test(organicTestAuditBlock), '有機鑑別題未命中官能基檢驗卡');
 assert(/苯環不等同普通C=C/.test(organicTestAuditBlock), '有機卡未區分苯環與烯類雙鍵');
 assert(/溴水褪色也可能來自酚/.test(organicTestAuditBlock), '有機卡未限制溴水褪色的證據強度');
 assert(/單一陽性現象只支持一類結構或還原性/.test(organicTestAuditBlock), '有機卡未限制單一檢驗的結論');
 assert(/carboxylic acid\+HCO3-=>CO2/.test(organicTestAuditBlock), '有機卡未區分羧酸與碳酸氫鹽反應');
 const organicAcylStem = '酯與氨在加熱條件下反應，預測產物官能基；另比較油脂皂化後遇硬水的現象。';
 const organicAcylAuditBlock = promptContext.window.buildLocalAuditCardBlock(organicAcylStem, 'TYPE=有機反應；MUST=判斷酰基取代條件與水解後產物形式');
-assert(/CARD=有機酸衍生物、酸鹼與聚合/.test(organicAcylAuditBlock), '酯與油脂題未命中有機酸衍生物卡');
+assert(/CARD=有機酸衍生物與聚合/.test(organicAcylAuditBlock), '酯與油脂題未命中有機酸衍生物卡');
 assert(/酯\+NH3\/amine時副產alcohol/.test(organicAcylAuditBlock), '有機酸衍生物卡未處理酯與氨/胺的酰基取代');
 assert(/soap遇Ca2\+\/Mg2\+成難溶鹽/.test(organicAcylAuditBlock), '有機酸衍生物卡未處理肥皂硬水現象');
-assert(!/CARD=有機反應與官能基檢驗/.test(promptContext.window.buildLocalAuditCardBlock('畫出 C4H10 的所有結構異構物。', '')), '單純異構物題不應掛有機反應卡');
-assert(!/CARD=有機反應與官能基檢驗/.test(promptContext.window.buildLocalAuditCardBlock('由 NMR 與 IR 光譜判讀未知有機物。', '')), '光譜題不應掛高中有機反應卡');
+assert(!/CARD=有機官能基檢驗/.test(promptContext.window.buildLocalAuditCardBlock('畫出 C4H10 的所有結構異構物。', '')), '單純異構物題不應掛有機反應卡');
+assert(!/CARD=有機官能基檢驗/.test(promptContext.window.buildLocalAuditCardBlock('由 NMR 與 IR 光譜判讀未知有機物。', '')), '光譜題不應掛高中有機反應卡');
 assert(/id="solveValidation"/.test(index), '結果區缺少審題與解題 token 顯示區');
 assert(/formatTokenAuditLine/.test(app) && /Token（輸入\/輸出\/合計）/.test(app), '頁面未顯示各階段 token 統計');
 assert(/id="questionAnalysisDebug"/.test(index), '結果區缺少審題輸出顯示區');
 assert(/renderQuestionAnalysisDebug/.test(app) && /__lastQuestionAnalysisRaw/.test(app), '頁面未顯示審題 memo/raw JSON');
-assert(/localAuditCardBlock/.test(app) && /buildSelectedAuditCardBlock/.test(app), '主流程未建立並傳遞選定的短卡');
+assert(/localAuditCardBlock/.test(app) && /buildLocalAuditCardBlock/.test(app), '主流程未建立並傳遞權威卡片');
+assert(/const ANSWER_GUIDED_KEY = 'solver-answer-guided'/.test(app) && /function isAnswerGuidedEnabled/.test(app), '答案導向模式未使用新的獨立設定');
+assert(/function buildAnswerGuidedReviewSchema/.test(app) && /tokenStage: 'answer_review'/.test(app), '答案導向合理性審核 schema 或 token stage 缺失');
+assert(/function reviewAnswerGuidedSolution/.test(app) && /reviewStatus/.test(app) && /supported.*conflict/.test(app), '答案導向合理性審核未建立 supported/conflict 流程');
+assert(/答案導向審核：已通過/.test(app) && /答案導向審核：題目證據不足/.test(app) && /答案導向審核：未完成，顯示未驗證草稿/.test(app), '答案導向審核狀態未顯示');
+assert(/ANSWER_GUIDED_REVIEW_SYSTEM = .*答案本身當作理由.*編造題目沒有的條件.*不重述選項原文/.test(app), '答案導向審核未限制答案自證、編造證據與選項複誦');
+assert(/originalQuestion:.*confirmedAnswer:.*questionAnalysis:.*auditCard:.*draftDocument:/s.test(app), '答案導向審核未收到原題、答案、memo、核對卡與草稿');
+assert(/conflict_note_injection_failed/.test(app) && /審核提醒：/.test(app), '證據衝突時未把具體限制保留在詳解中');
+assert(!/LEGACY_REF_ANSWER_VERIFICATION_KEY|solver-ref-answer-deep-check/.test(app), '答案導向模式仍沿用舊版加強核對設定');
 
 const solveFlow = app.slice(app.indexOf('async function startSolve()'), app.indexOf('async function sendFollowUp()'));
-assert((solveFlow.match(/callAPI\(/g) || []).length === 2, '主解題流程必須固定只有審題與詳解兩次 AI 呼叫');
+assert((solveFlow.match(/callAPI\(/g) || []).length === 2 && /reviewAnswerGuidedSolution\(cfg/.test(solveFlow), '主解題流程未在答案導向模式接入單次合理性審核');
+assert(/answerGuided = !!refAnswer && isAnswerGuidedEnabled\(\)/.test(solveFlow), '答案導向模式未限定為有答案且勾選時啟用');
+assert(/buildQuestionAnalysisUserText\([\s\S]*confirmedAnswer: refAnswer/.test(solveFlow), '確認答案未提前傳入第一段審題');
+assert(/if \(answerGuidedReview\.accepted\)/.test(solveFlow) && /prepared = answerGuidedReview\.prepared/.test(solveFlow), '合理性審核通過後未取代主詳解草稿');
+assert(/repairNotationIfNeeded\(cfg, prepared/.test(solveFlow) && solveFlow.indexOf('reviewAnswerGuidedSolution') < solveFlow.indexOf('repairNotationIfNeeded'), '上下標修復未排在答案導向審核之後');
 assert(!/QuestionIngest|ANSWER_VERIFICATION|alignPrompt|ChemistryEnginePipeline|ChemRuleCards/.test(solveFlow), '主解題仍受舊擷取、驗證、對齊、通則卡或解題引擎影響');
 assert(!/questionAnalysis\.questionText/.test(solveFlow), '第二段不得以第一段重寫題目取代原題');
 assert(/const questionSource = `\$\{textQuestion\}\$\{questionNumberScope\.directive\}`\.trim\(\) \|\| '請以附圖為原題作答。'/.test(solveFlow), '第二段未直接使用使用者文字或原圖作為原題');
 assert((solveFlow.match(/temperature: 0\.25/g) || []).length >= 2, '兩階段溫度應一致，避免第一段固定為 0');
 assert(/maxOutputTokens: 512/.test(solveFlow) && /timeoutMs: 45000/.test(solveFlow), '審題應限制為短回覆並快速逾時');
 assert(/maxOutputTokens: 4096/.test(solveFlow) && /maxItems: 20/.test(fs.readFileSync(path.join(root, 'js', 'solution-core.js'), 'utf8')), '主解題輸出預算應適合單題詳解');
-assert(/js\/prompts\.js\?v=20260729-target-checks/.test(index) && /js\/solution-core\.js\?v=20260730-clean-asciimath/.test(index), '審題流程更新後未更新瀏覽器快取版本');
+assert(/js\/prompts\.js\?v=20260911-answer-guided/.test(index) && /js\/solution-core\.js\?v=20260911-notation-repair/.test(index) && /js\/ascii-solution-render\.js\?v=20260911-notation-repair/.test(index) && /js\/app\.js\?v=20260911-answer-guided/.test(index), '答案導向詳解後未更新瀏覽器快取版本');
 assert(!/question-ingest|chemistry-engine|engine-adapter|engine-catalog|chem-rule-cards/.test(index), '主頁仍載入已略過的通則卡或解題引擎');
-assert(/id="questionNumberInput"/.test(index) && /id="refAnswerCheckToggle"/.test(index), '題號與加強核對控制項必須位於主輸入區');
+assert(/id="questionNumberInput"/.test(index) && /id="refAnswerCheckToggle"/.test(index) && /答案導向詳解/.test(index), '題號與答案導向控制項必須位於主輸入區');
 assert(/function getQuestionNumberScope/.test(app) && /【指定題號】只解第/.test(app), '指定題號必須明確傳入解題流程');
 assert(!/加強核對參考答案/.test(index), '加強核對不應保留在進階設定');
 console.log('ASCII_SOLUTION_RENDER_OK');

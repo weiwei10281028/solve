@@ -42,7 +42,7 @@
   function getCfg() {
     const provider = getStored('aip', 'gemini');
     const key = cleanKey(getStored(providerKeyKey(provider), getStored('aik', '')));
-    const fallbackModel = provider === 'openai' ? 'gpt-5-nano' : 'gemini-3.5-flash-lite';
+    const fallbackModel = provider === 'openai' ? 'gpt-5-nano' : 'gemini-4-hydrogen';
     const model = getStored(providerModelKey(provider), getStored('aim', fallbackModel));
     return { provider, key, model };
   }

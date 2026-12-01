@@ -4,9 +4,8 @@ const PROVIDERS = {
     keyPlaceholder: 'AIza...',
     keyUrl: 'https://aistudio.google.com/apikey',
     models: [
-      { id: 'gemini-3.5-flash', name: 'Gemini 3.5 Flash（推薦）' },
-      { id: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash Lite' },
-      { id: 'gemini-3.1-flash-lite', name: 'Gemini 3.1 Flash Lite' }
+      { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen（推薦）' },
+      { id: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash-Lite' }
     ]
   },
   openai: {
@@ -43,36 +42,53 @@ function isCalcCompact() {
   return !!document.getElementById('calcCompactToggle')?.checked;
 }
 
-const REF_ANSWER_DEEP_CHECK_KEY = 'solver-ref-answer-deep-check';
-const LEGACY_REF_ANSWER_VERIFICATION_KEY = 'solver-ref-answer-verify';
+const ANSWER_GUIDED_KEY = 'solver-answer-guided';
 
-function isRefAnswerDeepCheckEnabled() {
+function isAnswerGuidedEnabled() {
   return !!document.getElementById('refAnswerCheckToggle')?.checked;
 }
 
-function getQuestionNumberScope() {
+// 舊名稱保留給既有流程呼叫點；語意已改為「答案導向詳解」。
+function isRefAnswerDeepCheckEnabled() {
+  return isAnswerGuidedEnabled();
+}
+
+function getQuestionNumberScope(hasImage = false, supplement = '') {
   const raw = String(document.getElementById('questionNumberInput')?.value || '');
   const numbers = [...new Set((raw.match(/\d+/g) || [])
     .map((value) => String(Number(value)))
     .filter((value) => Number(value) > 0))];
+  if (numbers.length) {
+    return {
+      numbers,
+      directive: `\n\n【指定題號】只解第 ${numbers.join('、')} 題。`
+    };
+  }
+  const requested = typeof window.parseRequestedSolveScope === 'function'
+    ? window.parseRequestedSolveScope(supplement) : { mode: 'default' };
+  if (requested.mode !== 'default') {
+    const directive = typeof window.requestedScopeDirective === 'function'
+      ? window.requestedScopeDirective(requested) : '';
+    return { numbers: requested.numbers || [], directive: directive ? `\n\n${directive}` : '' };
+  }
   return {
-    numbers,
-    directive: numbers.length ? `\n\n【指定題號】只解第 ${numbers.join('、')} 題。` : ''
+    numbers: [],
+    directive: hasImage
+      ? '\n\n【預設範圍】未指定題號或題數；只解圖片中由上至下第一個完整題目，不延伸解其他題目。'
+      : ''
   };
 }
 
-function initRefAnswerCheckToggle() {
+function initAnswerGuidedToggle() {
   const el = document.getElementById('refAnswerCheckToggle');
   if (!el) return;
-  const saved = loadSetting(
-    REF_ANSWER_DEEP_CHECK_KEY,
-    loadSetting(LEGACY_REF_ANSWER_VERIFICATION_KEY, '0')
-  );
+  // 新模式的語意比舊「加強核對」更強，不沿用舊儲存值，避免無意間啟用確認答案模式。
+  const saved = loadSetting(ANSWER_GUIDED_KEY, '0');
   el.checked = saved === '1' || saved === 'true';
   el.addEventListener('change', () => {
     const value = el.checked ? '1' : '0';
-    localStorage.setItem(REF_ANSWER_DEEP_CHECK_KEY, value);
-    sessionStorage.setItem(REF_ANSWER_DEEP_CHECK_KEY, value);
+    localStorage.setItem(ANSWER_GUIDED_KEY, value);
+    sessionStorage.setItem(ANSWER_GUIDED_KEY, value);
   });
 }
 
@@ -176,6 +192,201 @@ function auditCalculationDocument(documentValue) {
   return { checked, issues };
 }
 
+function buildNotationRepairSchema() {
+  return {
+    type: 'object', additionalProperties: false, required: ['patches'],
+    properties: {
+      patches: {
+        type: 'array', maxItems: 8,
+        items: {
+          type: 'object', additionalProperties: false, required: ['blockIndex', 'field', 'text'],
+          properties: {
+            blockIndex: { type: 'integer', minimum: 0 },
+            field: { type: 'string', enum: ['text', 'expression'] },
+            text: { type: 'string' }
+          }
+        }
+      }
+    }
+  };
+}
+
+const NOTATION_REPAIR_SYSTEM = '只修正詳解中的化學式、電荷與上下標記號；不得改變數字、運算、等號關係、物理結論或區塊順序。物種與選項標記只能取自原題證據。只回傳指定 JSON。';
+
+function parseNotationRepair(raw) {
+  const source = String(raw || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
+  try {
+    const parsed = JSON.parse(source.slice(source.indexOf('{')));
+    return parsed && Array.isArray(parsed.patches) ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function repairNotationIfNeeded(cfg, prepared, evidence, prepareOptions) {
+  const audit = prepared?.notationAudit;
+  if (!audit?.repairable || !Array.isArray(audit.issues) || !audit.issues.length) {
+    return { prepared, attempted: false, accepted: false };
+  }
+  const targets = audit.issues
+    .filter((issue) => issue.repairable)
+    .map((issue) => ({ blockIndex: issue.blockIndex, field: issue.field, code: issue.code, value: issue.value }));
+  const blocks = targets.map((target) => ({
+    blockIndex: target.blockIndex,
+    field: target.field,
+    type: prepared.document.blocks[target.blockIndex]?.type,
+    value: prepared.document.blocks[target.blockIndex]?.[target.field] || ''
+  }));
+  const request = JSON.stringify({
+    evidence: String(evidence || '').slice(0, 8000),
+    issues: targets,
+    blocks
+  });
+  try {
+    const response = await callAPI(cfg, [{ role: 'user', content: request }], NOTATION_REPAIR_SYSTEM, {
+      temperature: 0,
+      maxOutputTokens: 1024,
+      timeoutMs: 45000,
+      maxContinue: 0,
+      tokenStage: 'notation_repair',
+      responseFormat: { text: { mimeType: 'APPLICATION_JSON', schema: buildNotationRepairSchema() } }
+    });
+    const parsed = parseNotationRepair(response.text);
+    const applied = parsed
+      ? window.SolutionCore.applyNotationPatches(prepared.document, parsed.patches, prepareOptions)
+      : { ok: false, reason: 'invalid_repair_json' };
+    if (!applied.ok) {
+      return {
+        prepared: { ...prepared, notationAudit: { ...audit, repairAttempted: true, repairAccepted: false, repairReason: applied.reason } },
+        attempted: true, accepted: false
+      };
+    }
+    const repaired = window.SolutionCore.prepare(applied.document, prepareOptions);
+    return {
+      prepared: {
+        ...repaired,
+        notationAudit: {
+          ...repaired.notationAudit,
+          issues: audit.issues,
+          repairAttempted: true,
+          repairAccepted: true
+        }
+      },
+      attempted: true, accepted: true
+    };
+  } catch (error) {
+    console.warn('上下標局部修復失敗，保留原詳解', error);
+    return {
+      prepared: { ...prepared, notationAudit: { ...audit, repairAttempted: true, repairAccepted: false, repairReason: 'request_failed' } },
+      attempted: true, accepted: false
+    };
+  }
+}
+
+function buildAnswerGuidedReviewSchema() {
+  const schema = JSON.parse(JSON.stringify(window.SolutionCore.SCHEMA));
+  schema.required = ['reviewStatus', 'reviewNote', 'blocks', 'answer'];
+  schema.properties.reviewStatus = { type: 'string', enum: ['supported', 'conflict'] };
+  schema.properties.reviewNote = { type: 'string' };
+  return schema;
+}
+
+const ANSWER_GUIDED_REVIEW_SYSTEM = '你是答案導向詳解的最後審核器。已確認答案是正確目標；檢查草稿是否以原題證據與正確概念支持每個判斷，並直接回傳修正後的完整詳解。不得把答案本身當作理由，不得編造題目沒有的條件、數據或現象；若有選項，先建立正確選項的概念基準，再依原題順序簡潔分析全部選項，不重述選項原文。若題目證據不足或與答案衝突，reviewStatus=conflict，reviewNote 說明具體原因，詳解中也要標明限制。所有公式使用 AsciiMath；只回傳指定 JSON。';
+
+function parseAnswerGuidedReview(raw) {
+  try {
+    const parsed = window.SolutionCore.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    if (!['supported', 'conflict'].includes(parsed.reviewStatus)) return null;
+    if (!Array.isArray(parsed.blocks) || typeof parsed.answer !== 'string') return null;
+    return {
+      reviewStatus: parsed.reviewStatus,
+      reviewNote: String(parsed.reviewNote || '').trim(),
+      blocks: parsed.blocks,
+      answer: parsed.answer
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+function validateAnswerGuidedReview(parsed, originalPrepared, refAnswer, prepareOptions) {
+  if (!parsed) return { ok: false, reason: 'invalid_review_json' };
+  if (parsed.reviewStatus === 'conflict' && !parsed.reviewNote) {
+    return { ok: false, reason: 'conflict_without_note' };
+  }
+  const prepared = window.SolutionCore.prepare({ blocks: parsed.blocks, answer: parsed.answer }, prepareOptions);
+  if (!prepared.ok || !prepared.document) return { ok: false, reason: 'invalid_review_document' };
+  const structureIssues = typeof window.SolutionCore.auditRequiredSections === 'function'
+    ? window.SolutionCore.auditRequiredSections(prepared.document) : [];
+  if (structureIssues.length) return { ok: false, reason: `review_structure:${structureIssues.join('；')}` };
+  const originalChoices = (originalPrepared?.document?.blocks || []).filter((block) => block?.type === 'choice').length;
+  const reviewedChoices = (prepared.document.blocks || []).filter((block) => block?.type === 'choice').length;
+  if (originalChoices > 0 && reviewedChoices < originalChoices) {
+    return { ok: false, reason: 'review_removed_choice_analysis' };
+  }
+  const answerMatches = typeof window.SolutionCore.answersMatch === 'function'
+    ? window.SolutionCore.answersMatch(prepared.document.answer, refAnswer) : false;
+  if (!answerMatches) return { ok: false, reason: 'review_answer_mismatch' };
+  let finalPrepared = prepared;
+  if (parsed.reviewStatus === 'conflict' && parsed.reviewNote && !prepared.text.includes(parsed.reviewNote)) {
+    const blocks = prepared.document.blocks.map((block) => ({ ...block }));
+    const headingIndex = blocks.findIndex((block) => block?.type === 'heading' && String(block.text || '').trim() === '依據與推導');
+    const insertAt = headingIndex >= 0 ? headingIndex + 1 : blocks.length;
+    blocks.splice(insertAt, 0, { type: 'paragraph', text: `審核提醒：${parsed.reviewNote}` });
+    finalPrepared = window.SolutionCore.prepare({ blocks, answer: prepared.document.answer }, prepareOptions);
+    if (!finalPrepared.ok) return { ok: false, reason: 'conflict_note_injection_failed' };
+  }
+  return {
+    ok: true,
+    prepared: finalPrepared,
+    status: parsed.reviewStatus,
+    note: parsed.reviewNote
+  };
+}
+
+async function reviewAnswerGuidedSolution(cfg, prepared, context = {}) {
+  const images = Array.isArray(context.images) ? context.images.filter((item) => item?.dataUrl) : [];
+  const request = JSON.stringify({
+    originalQuestion: String(context.questionBody || ''),
+    confirmedAnswer: String(context.refAnswer || ''),
+    questionAnalysis: String(context.questionAnalysis?.memo || ''),
+    auditCard: String(context.localAuditCardBlock || ''),
+    draftDocument: prepared?.document || null
+  });
+  const content = images.length
+    ? [
+      ...images.map((item) => ({ type: 'image_url', image_url: { url: item.dataUrl, detail: 'high' } })),
+      { type: 'text', text: request }
+    ]
+    : request;
+  try {
+    const response = await callAPI(cfg, [{ role: 'user', content }], ANSWER_GUIDED_REVIEW_SYSTEM, {
+      temperature: 0.1,
+      maxOutputTokens: 4096,
+      timeoutMs: 120000,
+      maxContinue: 0,
+      tokenStage: 'answer_review',
+      responseFormat: { text: { mimeType: 'APPLICATION_JSON', schema: buildAnswerGuidedReviewSchema() } }
+    });
+    const parsed = parseAnswerGuidedReview(response.text);
+    const checked = validateAnswerGuidedReview(parsed, prepared, context.refAnswer, context.prepareOptions);
+    if (!checked.ok) {
+      return { attempted: true, accepted: false, status: 'failed', note: checked.reason };
+    }
+    return {
+      attempted: true,
+      accepted: true,
+      status: checked.status,
+      note: checked.note,
+      prepared: checked.prepared
+    };
+  } catch (error) {
+    console.warn('答案導向詳解審核失敗，保留未驗證草稿', error);
+    return { attempted: true, accepted: false, status: 'failed', note: 'request_failed' };
+  }
+}
+
 window.auditCalculationDocument = auditCalculationDocument;
 
 function getSolveSpec() {
@@ -242,7 +453,7 @@ function initSolveOptionToggles() {
   resetStoichiometryToggle();
   resetCalcCompactToggle();
   resetSolveSpec();
-  initRefAnswerCheckToggle();
+  initAnswerGuidedToggle();
 }
 
 function initStoichiometryToggle() {
@@ -576,6 +787,7 @@ function formatTokenAuditLine() {
   const stageLabels = {
     question_analysis: '審題',
     main_solve: '主解題',
+    answer_review: '答案審核',
     followup: '追問'
   };
   const items = entries.map((entry) => {
@@ -630,9 +842,23 @@ function renderSolveValidation(reply, solveOpts, refAnswer) {
     lines.push('詳解結構：待補 ' + solveOpts.structureIssues.join('；'));
     warning = true;
   }
+  if (solveOpts?.answerGuided) {
+    const review = solveOpts.answerGuidedReview;
+    if (review?.status === 'supported' && review.accepted) {
+      lines.push('答案導向審核：已通過');
+    } else if (review?.status === 'conflict' && review.accepted) {
+      lines.push(`答案導向審核：題目證據不足${review.note ? `｜${review.note}` : ''}`);
+      warning = true;
+    } else {
+      lines.push('答案導向審核：未完成，顯示未驗證草稿');
+      warning = true;
+    }
+  }
   if (refAnswer && typeof window.answersMatch === 'function') {
     const ok = window.answersMatch(reply, refAnswer);
-    lines.push(ok ? '對齊參考答案：已成功' : '對齊參考答案：未能在題目條件下對齊');
+    lines.push(solveOpts?.answerGuided
+      ? (ok ? '指定答案：一致' : '指定答案：未對齊')
+      : (ok ? '對齊參考答案：已成功' : '對齊參考答案：未能在題目條件下對齊'));
     warning = warning || !ok;
   }
   if (solveOpts?.calculationAudit?.issues?.length) {
@@ -641,6 +867,11 @@ function renderSolveValidation(reply, solveOpts, refAnswer) {
     warning = true;
   } else if (solveOpts?.calculationAudit?.checked) {
     lines.push(`本機算式驗算：${solveOpts.calculationAudit.checked} 組等號一致`);
+  }
+  if (solveOpts?.notationAudit?.issues?.length) {
+    const status = solveOpts.notationAudit.repairAccepted ? '已局部修復' : '保留原文，待人工確認';
+    lines.push(`符號稽核：${status}`);
+    warning = true;
   }
   const tokenLine = formatTokenAuditLine();
   if (tokenLine) lines.unshift(tokenLine);
@@ -733,8 +964,9 @@ async function startSolve() {
 
   const textQuestion = document.getElementById('textQuestionInput').value.trim();
   const refAnswer = document.getElementById('answerInput').value.trim();
-  const questionNumberScope = getQuestionNumberScope();
+  const answerGuided = !!refAnswer && isAnswerGuidedEnabled();
   const hasImage = imgDataURLs.length > 0;
+  const questionNumberScope = getQuestionNumberScope(hasImage, textQuestion);
   const molPreview = typeof MolfileDraw !== 'undefined' && MolfileDraw.parseRequest
     ? MolfileDraw.parseRequest(textQuestion)
     : null;
@@ -793,7 +1025,10 @@ async function startSolve() {
 
     // 第一段：讀取文字／圖片，只產生本題解題備忘錄。
     setBadge('審題中…', '#F9F3E6', '#8A6D3B');
-    const analysisUserText = window.buildQuestionAnalysisUserText(`${textQuestion}${questionNumberScope.directive}`);
+    const analysisUserText = window.buildQuestionAnalysisUserText(
+      `${textQuestion}${questionNumberScope.directive}`,
+      answerGuided ? { confirmedAnswer: refAnswer } : {}
+    );
     const analysisMessages = textOnly
       ? [{ role: 'user', content: analysisUserText }]
       : [{
@@ -822,13 +1057,16 @@ async function startSolve() {
     }
     const questionSource = `${textQuestion}${questionNumberScope.directive}`.trim() || '請以附圖為原題作答。';
     const auditCardSource = questionSource;
-    const localAuditCardBlock = typeof window.buildSelectedAuditCardBlock === 'function'
-      ? window.buildSelectedAuditCardBlock(questionAnalysis.memo)
-      : (typeof window.buildLocalAuditCardBlock === 'function'
-        ? window.buildLocalAuditCardBlock(auditCardSource, questionAnalysis.memo)
+    const localAuditCardBlock = typeof window.buildLocalAuditCardBlock === 'function'
+      ? window.buildLocalAuditCardBlock(auditCardSource, questionAnalysis.memo)
+      : (typeof window.buildSelectedAuditCardBlock === 'function'
+        ? window.buildSelectedAuditCardBlock(questionAnalysis.memo)
         : '');
+    const notationEvidence = [questionSource, questionAnalysis.memo, localAuditCardBlock]
+      .filter(Boolean).join('\n');
     window.__lastQuestionAnalysis = { ...questionAnalysis, localAuditCardBlock };
     window.__lastQuestionAnalysisRaw = analysisReply.text;
+    window.__lastNotationEvidence = notationEvidence;
     renderQuestionAnalysisDebug(questionAnalysis, analysisReply.text, localAuditCardBlock);
 
     const scopeInput = questionNumberScope.directive || (typeof extractExplicitScopePhrase === 'function'
@@ -855,14 +1093,16 @@ async function startSolve() {
       scopeInput,
       refAnswer,
       refAnswerDeepCheckEnabled: isRefAnswerDeepCheckEnabled(),
+      answerGuided,
       forceStoichiometry: formatRoute.forceStoichiometry,
       forceCalcCompact: formatRoute.forceCalcCompact,
       solveSpec,
       formatRoute,
-      questionAnalysis
+      questionAnalysis,
+      notationEvidence
     };
 
-    // 第二段：唯一的解題提示，接收備忘錄、進階設定與待核對參考答案。
+    // 第二段：主解題提示，接收備忘錄、進階設定與參考答案模式。
     const assembled = window.assembleSolveUserContent(
       questionSource,
       questionAnalysis.memo,
@@ -870,6 +1110,7 @@ async function startSolve() {
       refAnswer,
       {
         verifyReference: solveOpts.refAnswerDeepCheckEnabled,
+        answerGuided: solveOpts.answerGuided,
         localAuditCardBlock,
         mayHaveChoices: hasImage || hasExplicitChoiceOptions([questionSource, textQuestion].filter(Boolean).join('\n'))
       }
@@ -917,7 +1158,8 @@ async function startSolve() {
     // 圖片題的選項可能在第一段 OCR／摘要遺失；只要主解題仍看得到圖片，
     // 就不可在本機刪除它輸出的選項分析。沒有 choice block 時不會顯示選項區。
     const prepareOptions = {
-      allowChoices: hasImage || hasExplicitChoiceOptions([questionSource, textQuestion].filter(Boolean).join('\n'))
+      allowChoices: hasImage || hasExplicitChoiceOptions([questionSource, textQuestion].filter(Boolean).join('\n')),
+      notationEvidence
     };
     let prepared = window.SolutionCore.prepare(reply, prepareOptions);
     if (!prepared.ok) {
@@ -930,6 +1172,23 @@ async function startSolve() {
         : 'AI 回傳的 JSON 無法解析。請再試一次；若連續失敗請稍後再試。';
       throw new Error(`AI 詳解格式不完整，請重新作答。${tip}`);
     }
+    let answerGuidedReview = { attempted: false, accepted: false, status: 'not_requested', note: '' };
+    if (solveOpts.answerGuided) {
+      answerGuidedReview = await reviewAnswerGuidedSolution(cfg, prepared, {
+        images: imgDataURLs,
+        questionBody: questionSource,
+        refAnswer,
+        questionAnalysis,
+        localAuditCardBlock,
+        prepareOptions
+      });
+      if (answerGuidedReview.accepted) {
+        prepared = answerGuidedReview.prepared;
+        reply = prepared.text;
+      }
+    }
+    const notationRepair = await repairNotationIfNeeded(cfg, prepared, notationEvidence, prepareOptions);
+    prepared = notationRepair.prepared;
     reply = prepared.text;
     // 本機算式驗算只作軟提醒，不觸發額外 AI 提示。
     const calculationAudit = auditCalculationDocument(prepared.document);
@@ -947,6 +1206,8 @@ async function startSolve() {
     }
 
     solveOpts.calculationAudit = calculationAudit;
+    solveOpts.notationAudit = prepared.notationAudit;
+    solveOpts.answerGuidedReview = answerGuidedReview;
     solveOpts.crowdAudit = crowdAudit;
     solveOpts.structureIssues = typeof window.SolutionCore.auditRequiredSections === 'function'
       ? window.SolutionCore.auditRequiredSections(prepared.document) : [];
@@ -957,8 +1218,11 @@ async function startSolve() {
     await setMainSolution(prepared.document);
     renderSolveValidation(reply, solveOpts, solveOpts.refAnswer);
     setBadge('詳解完成', '#EAF2ED', '#3D6B52');
-    if (solveOpts.refAnswer && !solveOpts.answerAligned) {
-      toast('詳解未能對齊參考答案，請查看上方核對提示');
+    if (solveOpts.refAnswer && (!solveOpts.answerAligned
+      || (solveOpts.answerGuided && solveOpts.answerGuidedReview?.status !== 'supported'))) {
+      toast(solveOpts.answerGuided
+        ? '答案導向審核未通過，請查看上方核對提示'
+        : '詳解未能對齊參考答案，請查看上方核對提示');
     }
     if (truncated) toast('詳解可能未寫完，可往下捲動或追問補完');
   } catch (err) {
@@ -1002,8 +1266,16 @@ async function sendFollowUp() {
       }
     };
     const { text: rawReply } = await callAPI(cfg, apiMessages, systemText, genOpts);
-    const prepared = window.SolutionCore.prepare(rawReply);
+    const followupPrepareOptions = {
+      allowChoices: true,
+      notationEvidence: window.__lastNotationEvidence || ''
+    };
+    let prepared = window.SolutionCore.prepare(rawReply, followupPrepareOptions);
     if (!prepared.ok) throw new Error('追問回覆格式不完整，請再試一次。');
+    const notationRepair = await repairNotationIfNeeded(
+      cfg, prepared, followupPrepareOptions.notationEvidence, followupPrepareOptions
+    );
+    prepared = notationRepair.prepared;
     apiMessages.push({ role: 'assistant', content: prepared.text });
     await fillFollowupReply(block, prepared.document);
     setBadge('追問完成', '#EAF2ED', '#3D6B52');

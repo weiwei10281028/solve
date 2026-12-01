@@ -7,7 +7,7 @@
   → Gemini 依 SolutionCore JSON Schema 回傳內容區塊
   → SolutionCore 驗證並編譯文字、化學式、算式與選項標記
   → 本機檢查：等號計算（硬擋）、NOTE 完整／詞彙、擠行 calculation、參考答案對齊（軟警告）
-    → 算式不一致：最多用 Gemini 3.5 Flash 重新計算一次；仍不一致就拒絕顯示
+    → 算式不一致：最多用目前選定的 Gemini 模型重新計算一次；仍不一致就拒絕顯示
     → 參考答案不符：另開對齊輪；驗證解析失敗或無法對齊時仍顯示詳解並標警告
     → NOTE 不足或擠行：單獨一輪只補 htmlData／拆 calculation；仍不足則本機補標兜底
     → 僅本機算式硬錯誤才拒絕顯示
@@ -46,7 +46,7 @@
 
 ## 維護原則
 
-- 解題 system prompt 只由 `js/solution-core.js` 提供（`buildSystem()` = `SYSTEM_CORE` + `SYSTEM_CALC`）。通則卡只在 user 訊息提供短判定條件。
+- 解題 system prompt 只由 `js/solution-core.js` 提供（`buildSystem()` = `SYSTEM_CORE` + `SYSTEM_CALC`）。題型卡只在 user 訊息注入，且由 `js/prompts.js` 的單一權威目錄提供。
 - 顯示前的科學 token 正規化只在 `app.js` 的 `renderAiInto` 呼叫一次 `normalizeScientificTokens`（`js/render.js`），避免多處各自寫化學式／單位正則。
 - 參考答案不是既定真相，不放入主解題提示詞，也不寫入 JSON schema 的 `enum`。
 - 主解題與參考答案驗證使用不同的免費 Flash；驗證結果只有明確 `consistent: true` 才放行。

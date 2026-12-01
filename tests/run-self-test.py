@@ -28,7 +28,7 @@ theme = read("css/studio-theme.css")
 
 check("唯一 AsciiMath renderer", "global.AsciiSolutionRender" in renderer and "AsciiSolutionRender.renderInto" in app)
 check("MathJax 4 動態載入", "mathjax@4/startup.js" in renderer and "input/asciimath" in renderer)
-check("直接 AsciiMath 偵測", "isDisplayAsciiMath" in renderer and "DISPLAY_RE" in renderer and "P_(H_2O)" in core)
+check("直接 AsciiMath 偵測", "isDisplayAsciiMath" in renderer and "DISPLAY_RE" in renderer and "normalizeScientificNotation" in core)
 check("display 公式橫滑", "am-display-scroll" in renderer and "overflow-x: auto" in board)
 check("巢狀分式不縮小", "mjx-frac mjx-frac" in board and "font-size: 100% !important" in board)
 check("既有縮排結構保留", "am-choice" in renderer and "am-derivation" in renderer and "answer-box" in renderer)

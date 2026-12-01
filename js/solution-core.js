@@ -38,12 +38,12 @@
     return QUANTITY_NOTATION_PROMPT;
   }
 
-  const SYSTEM_CORE = `依原題與原圖完整判斷後作答；備忘錄提供卡片、事實與完成清單，衝突時以原題為準，不得提及備忘錄。
+  const SYSTEM_CORE = `依原題與原圖完整判斷後作答；備忘錄提供卡片、事實與完成清單，衝突時以原題為準，不得提及備忘錄。卡片中的 ORDER、GATE、CHECK 與 FORBID 都是必須執行的核對條件；先用原題資料完成適用的 GATE，再做依賴它的推導。門檻未通過時，停止所有依賴該門檻的後續計算並直接說明結論；資料不足時標明無法判定，不得猜測或外推。
 只回傳指定 JSON；所有公式使用 AsciiMath。
-有選項時依序輸出「題意」「依據與推導」「選項分析」；無選項時輸出前兩者。
-題意只用一兩句簡述核心考點、主要定義或定律與所求；不可列已知量、設未知數、代入數字、寫方程式或推導。原題條件與必要判斷須放在「依據與推導」中使用。
-依據與推導保留必要的原理、計算與結果。先依 TARGET/CHECKS 找出會影響子問或選項的共用關係與量，只計算必要者；在判斷前完成相關 CHECKS。共用結果若用於多個結論，先以適用的守恆、定義、單位或題圖條件核對一次，再引用於選項分析。中文說明寫 paragraph；calculation 只放一條完整 AsciiMath 算式。公式量名只用拉丁字母與下標，如 n_A、W_A；化學式作下標須分組，如 P_(H_2O)，不可寫 P_H_2O；數字與單位留空格。中文杯別或物種名稱放在相鄰 paragraph，不放入 AsciiMath。每條算式只處理一個目標，包含量名、關係式與結果；長推導按子目標拆成有名稱的短式，不可把同一等式拆成零碎區塊或讓等號單獨成行。優先選用高中層級的最短等價關係；已有直接比例或守恆式時，不再引入額外未知量或重算同一量。
-選項分析逐項判正誤並以已完成的關係、數值或條件說明依據。
+先判斷原題是否明列選項；有選項時依序輸出「題意」「依據與推導」「選項分析」，保留原標籤並直接判斷，不重述選項原文；圖表中的成分標籤或編號除非題幹明列為選項，不得當作選項；無選項時輸出前兩者。
+題意只用一兩句簡述核心考點、主要定義或定律與所求；定義或定律只點名，不解釋其內容。題意只說明題目要判斷或求出什麼，不可列已知量、設未知數、代入數字、寫方程式或推導，也不可解釋條件、描述因果或進行判斷；不要在 paragraph 內重複「題意：」等章節標題。原題條件與必要判斷須放在「依據與推導」中使用。
+  依據與推導保留必要的原理、計算與結果，並按獨立判斷拆成多個 paragraph；每個 paragraph 只說一個理由或關係。先依 TARGET/CHECKS 找出會影響子問或選項的共用關係與量，只計算必要者；在判斷前完成相關 CHECKS。共用結果若用於多個結論，先以適用的守恆、定義、單位或題圖條件核對一次，再引用於選項分析。簡單題只保留直接依據與必要算式；多步、易混淆或多選題保留完整關鍵推導。避免重述題目、重複同一結論或為每個選項重算共用量。中文說明寫 paragraph；calculation 只放一條完整 AsciiMath 算式。物種與選項標記須忠於原題，不得自行改名；中文杯別或物種名稱放在相鄰 paragraph，不放入 AsciiMath。每條算式只處理一個目標，包含量名、關係式與結果；長推導按子目標拆成有名稱的短式，不可把同一等式拆成零碎區塊或讓等號單獨成行。優先選用高中層級的最短等價關係；已有直接比例或守恆式時，不再引入額外未知量或重算同一量。
+選項分析逐項給出正誤與最必要依據，不重複選項內容。
 比較、排序、比例、百分率或速率題，須列出足以判定正誤的量或關係。`;
 
   const SYSTEM_CALC = '';
@@ -296,6 +296,32 @@
     const ion = token.match(/^([A-Z][a-z]?)(\d+)([+-])$/);
     if (ion) token = `${ion[1]}^${ion[2]}${ion[3]}`;
     return token;
+  }
+
+  const UNICODE_SUBSCRIPT_DIGITS = Object.freeze({ '₀': '0', '₁': '1', '₂': '2', '₃': '3', '₄': '4', '₅': '5', '₆': '6', '₇': '7', '₈': '8', '₉': '9' });
+  const UNICODE_SUPERSCRIPT_DIGITS = Object.freeze({ '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4', '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9', '⁺': '+', '⁻': '-' });
+
+  function normalizeChemicalFormulaDigits(value) {
+    const token = String(value || '');
+    if (!isChemicalToken(token)) return token;
+    return token
+      .replace(/([A-Z][a-z]?)(\d+)/g, '$1_$2')
+      .replace(/\)(\d+)/g, ')_$1');
+  }
+
+  /** 集中處理可由語法確定的化學式、電荷與數學上下標；不猜測缺失物種。 */
+  function normalizeScientificNotation(value) {
+    let text = String(value || '')
+      .replace(/[₀₁₂₃₄₅₆₇₈₉]/g, (ch) => `_${UNICODE_SUBSCRIPT_DIGITS[ch]}`)
+      .replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]/g, (ch) => `^${UNICODE_SUPERSCRIPT_DIGITS[ch]}`);
+    text = text.replace(CHEM_CANDIDATE, (whole, prefix, token) => (
+      prefix + normalizeChemicalFormulaDigits(normalizeChemToken(token))
+    ));
+    // 電荷必須整體留在同一個上標群組；一般 x^2 不會命中。
+    text = text
+      .replace(/([A-Z][A-Za-z0-9_()]*)\^\s*(\d+)([+-])(?=\s|$|[),.;:])/g, '$1^($2$3)')
+      .replace(/([A-Z][A-Za-z0-9_()]*)\^\s*([+-])(?=\s|$|[),.;:])/g, '$1^($2)');
+    return text;
   }
 
   function normalizeChemMarkup(value) {
@@ -560,9 +586,10 @@
 
   function sanitizeAsciiMathText(value) {
     const source = clean(value).replace(/\$+([^$]+?)\$+/g, (_, body) => latexToAsciiMath(body));
-    return /\\(?:d?frac|tfrac|sqrt|ce|mathrm|text|times|approx|rightarrow|leftrightarrow|rightleftharpoons)\b/.test(source)
-      ? latexToAsciiMath(source)
-      : source;
+    const normalized = normalizeSpeciesVariableSubscripts(normalizeScientificNotation(normalizeQuantityNotation(source)));
+    return /\\(?:d?frac|tfrac|sqrt|ce|mathrm|text|times|approx|rightarrow|leftrightarrow|rightleftharpoons)\b/.test(normalized)
+      ? latexToAsciiMath(normalized)
+      : normalized;
   }
 
   function normalizeAsciiDocumentFields(document) {
@@ -1046,6 +1073,8 @@
   function calculation(value) {
     let body = stripHtmlData(clean(normalizeEquilibriumSymbols(normalizeChemMarkup(restoreEatenLatexCommands(value)))));
     body = normalizeConcentrationNotation(body);
+    body = normalizeQuantityNotation(body);
+    body = normalizeScientificNotation(body);
     // 剝離內文 $，避免中途 $ 弄斷；外包由 math() 統一加一層
     body = body.replace(/\$+/g, '');
     body = stripQuantityCommas(body);
@@ -1073,6 +1102,8 @@
       .replace(/°\s*([CFK])\s*\^\s*\{?(-?\d+)\}?/g, '^{\\circ}\\mathrm{$1}^{$2}')
       .replace(/°\s*([CFK])\b/g, '^{\\circ}\\mathrm{$1}')
       .replace(/Δ/g, '\\Delta ')
+      .replace(/\^\s*\(\s*(\d+[+-])\s*\)/g, '^{$1}')
+      .replace(/\^\s*\(\s*([+-])\s*\)/g, '^{$1}')
       .replace(/\^\s*(-?\d+)(?![}\d])/g, '^{$1}')
       .replace(/\\?(log|ln)\s*\(\s*([^()]+)\s*\/\s*([^()]+)\s*\)/g, '\\$1\\left(\\dfrac{$2}{$3}\\right)')
       .replace(/\(\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*\)/g, '\\dfrac{$1}{$2}')
@@ -1121,6 +1152,8 @@
     // m(物質) 是舊質量寫法；顯示端一律改為 W 下標。
     body = body.replace(/\b([nWV]|m)\s*[（(]\s*([^()（）]+)\s*[）)]/g, (whole, symbol, token) =>
       quantitySubscript(symbol === 'm' ? QUANTITY_NOTATION.mass : symbol, token));
+    body = body.replace(/\b([nWV]|m)_\(\s*([^()（）]+)\s*\)/g, (whole, symbol, token) =>
+      quantitySubscript(symbol === 'm' ? QUANTITY_NOTATION.mass : symbol, token));
     body = body.replace(/\b([nWV]|m)_\{([^{}]+)\}/g, (whole, symbol, token) =>
       quantitySubscript(symbol === 'm' ? QUANTITY_NOTATION.mass : symbol, token));
     body = body.replace(/\b([nWV]|m)_([A-Za-z][A-Za-z0-9^+\-]*|[\u4e00-\u9fff]+)/g, (whole, symbol, token) =>
@@ -1146,6 +1179,97 @@
       /\b([A-Za-z])_((?:[A-Z][a-z]?(?:_?\d+)*){1,6})(?=$|[^A-Za-z0-9_(])/g,
       (whole, symbol, token) => isSpeciesSubscriptCandidate(token) ? `${symbol}_{${speciesSubscriptBody(token)}}` : whole
     );
+  }
+
+  const NOTATION_LABEL_ALLOWLIST = new Set(['a', 'b', 'c', 'w', 'p', 'sp', 'rxn', 'comb', 'form', 'vap', 'fus', 'sol', 'gas', 'liq', 'aq', 'init', 'final', 'avg', 'mix']);
+
+  function notationFieldValue(block) {
+    if (!block || typeof block !== 'object') return { key: 'text', value: '' };
+    if (typeof block.expression === 'string') return { key: 'expression', value: block.expression };
+    return { key: 'text', value: typeof block.text === 'string' ? block.text : '' };
+  }
+
+  function notationFingerprint(value) {
+    return normalizeScientificNotation(normalizeQuantityNotation(String(value || '')))
+      .replace(/_(?:\([^()]*\)|\{[^{}]*\}|[A-Za-z0-9]+)/g, '')
+      .replace(/[A-Za-z\u3400-\u9fff\\_\^{}]/g, '')
+      .replace(/\s+/g, '');
+  }
+
+  function extractNotationFormulas(value) {
+    const source = normalizeScientificNotation(String(value || ''));
+    return [...new Set((source.match(/\b[A-Z][A-Za-z0-9_()^{}+\-]*/g) || [])
+      .filter((token) => isChemicalToken(token)))];
+  }
+
+  function auditScientificNotation(document, evidence = '') {
+    const source = normalizeScientificNotation(String(evidence || ''));
+    const compactEvidence = source.replace(/\s+/g, '');
+    const issues = [];
+    const blocks = Array.isArray(document?.blocks) ? document.blocks : [];
+    const suspiciousLabel = /\b([A-Za-z][A-Za-z0-9]*)_(?:\(([^()]+)\)|\{([^{}]+)\}|([A-Za-z][A-Za-z0-9]*))/g;
+    blocks.forEach((block, blockIndex) => {
+      if (!['calculation', 'paragraph', 'choice'].includes(block?.type)) return;
+      const field = notationFieldValue(block);
+      const text = String(field.value || '');
+      let match;
+      while ((match = suspiciousLabel.exec(text))) {
+        const base = match[1];
+        const subscript = String(match[2] || match[3] || match[4] || '').replace(/\s+/g, '');
+        const full = `${base}_${subscript}`;
+        const isQuantity = /^(?:n|W|V|m|M|pK|K)$/.test(base);
+        const isChemicalBase = ELEMENTS.has(base) || isChemicalToken(base);
+        const isChemicalSubscript = isChemicalToken(subscript.replace(/_/g, ''));
+        const knownLabel = NOTATION_LABEL_ALLOWLIST.has(subscript.toLowerCase());
+        const evidenceHasLabel = compactEvidence.includes(full.replace(/[{}()]/g, ''));
+        if (!isQuantity && !isChemicalSubscript && !evidenceHasLabel && (subscript.toLowerCase() === 'cal' || (isChemicalBase && !knownLabel))) {
+          issues.push({ blockIndex, field: field.key, code: 'invented_species_label', value: full, repairable: Boolean(compactEvidence) });
+        }
+      }
+      suspiciousLabel.lastIndex = 0;
+      if (/\b[A-Z][A-Za-z0-9_()]*\^\s*\d+[+-](?=\s|$|[),.;:])/.test(text)) {
+        issues.push({ blockIndex, field: field.key, code: 'ungrouped_charge', value: text, repairable: true });
+      }
+    });
+    return {
+      checked: blocks.length,
+      issues,
+      repairable: issues.some((issue) => issue.repairable),
+      evidence: source
+    };
+  }
+
+  function applyNotationPatches(document, patches, options = {}) {
+    if (!document || !Array.isArray(document.blocks) || !Array.isArray(patches) || !patches.length) {
+      return { ok: false, reason: 'empty_patch' };
+    }
+    const next = JSON.parse(JSON.stringify(document));
+    const seen = new Set();
+    const evidenceFormulas = new Set(extractNotationFormulas(options.notationEvidence || ''));
+    for (const patch of patches) {
+      const index = Number(patch?.blockIndex);
+      if (!Number.isInteger(index) || index < 0 || index >= next.blocks.length || seen.has(index)) {
+        return { ok: false, reason: 'invalid_block_index' };
+      }
+      seen.add(index);
+      const field = notationFieldValue(next.blocks[index]);
+      if (typeof patch.text !== 'string' || (patch.field && patch.field !== field.key)) {
+        return { ok: false, reason: 'invalid_patch_field' };
+      }
+      if (notationFingerprint(field.value) !== notationFingerprint(patch.text)) {
+        return { ok: false, reason: 'content_changed' };
+      }
+      const leftSide = String(patch.text).split(/[=≈]/, 1)[0];
+      const patchFormulas = extractNotationFormulas(leftSide);
+      if (evidenceFormulas.size && patchFormulas.some((formula) => !evidenceFormulas.has(formula))) {
+        return { ok: false, reason: 'species_not_in_evidence' };
+      }
+      next.blocks[index][field.key] = patch.text;
+    }
+    const normalized = normalizeDocument(next, options);
+    const audit = auditScientificNotation(normalized, options.notationEvidence || '');
+    if (audit.repairable) return { ok: false, reason: 'notation_still_ambiguous', audit };
+    return { ok: true, document: normalized, audit };
   }
 
   /** 濃度顯示一律使用 [物種]；僅改明確的 C(物種)／c(物種)，不碰碳元素 C。 */
@@ -1382,8 +1506,9 @@
     try {
       const document = normalizeDocument(parse(raw), options);
       const text = compilePlainDocument(document);
+      const notationAudit = auditScientificNotation(document, options.notationEvidence || '');
       return text
-        ? { ok: true, text, document, fallback: false }
+        ? { ok: true, text, document, fallback: false, notationAudit }
         : { ok: false, text: String(raw || '').trim(), document: null, fallback: true, reason: 'parse_or_empty' };
     } catch (err) {
       console.warn('SolutionCore.prepare failed', err);
@@ -1401,7 +1526,7 @@
     SCHEMA, SYSTEM, SYSTEM_CORE, SYSTEM_CALC, QUANTITY_NOTATION, QUANTITY_NOTATION_PROMPT, buildSystem, buildQuantityNotationPrompt, parse, normalizeDocument, fullwidth, formatText, calculation, normalizeQuantityNotation, normalizeConcentrationNotation,
     compile, prepare, auditRequiredSections, auditCrowdedCalculations, splitCalculation, stripHtmlData,
     isChemicalToken, chemistry, splitChemicalEquations, restoreEatenLatexCommands, restoreEatenLatexInJsonSource, stripQuantityCommas,
-    normalizeAnswerSource, letterKeySet, answersMatch
+    normalizeAnswerSource, letterKeySet, answersMatch, normalizeScientificNotation, auditScientificNotation, applyNotationPatches, notationFingerprint
   });
   global.answersMatch = answersMatch;
   if (typeof module !== 'undefined' && module.exports) module.exports = global.SolutionCore;

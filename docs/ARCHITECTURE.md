@@ -44,7 +44,7 @@ board（詳解區）── board.css：方格紙底、KaTeX_Main 統一字形、
 | `js/solution-core.js` | SCHEMA、SYSTEM 提示詞、parse、雙通道編譯實作（`calculation` / `chemistry` / `compile`） |
 | `js/compiler.js` | 雙通道單一外部入口 facade：`mathPass` / `chemPass` / `compileDocument` / `prepare` |
 | `js/render.js` | 薄渲染層：Markdown → KaTeX；選項 grid、公式橫滑、答案盒 |
-| `js/app.js` | 解題流程編排、API 呼叫、L0 優先權注入、預設 Gemini 3.5 Flash |
+| `js/app.js` | 解題流程編排、API 呼叫、L0 優先權注入、預設 Gemini 4 Hydrogen（可切換 Gemini 3.5 Flash-Lite） |
 | `js/prompts.js` | 主解題提示詞與化學通則卡的唯一來源；依題意自動注入 |
 | `js/solve-spec.js` | 章節類型與作答格式（使用者手動勾選 = L0 最高優先） |
 | `css/board.css` | 詳解板書視覺（TUTOR FORMOSA 風格） |

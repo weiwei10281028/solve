@@ -2,7 +2,20 @@
 function parseRequestedSolveScope(input) {
   const text = String(input || '');
   const numbers = [...text.matchAll(/第\s*(\d+)\s*題/g)].map(match => match[1]);
-  return numbers.length ? { mode: 'partial', numbers } : { mode: 'default', numbers: [] };
+  if (numbers.length) return { mode: 'partial', numbers };
+  const countMatch = text.match(/(?:解|只解|作答|回答)\s*(?:前\s*)?(\d+|一|二|兩|三|四|五|六|七|八|九|十)\s*題|前\s*(\d+|一|二|兩|三|四|五|六|七|八|九|十)\s*題/);
+  if (countMatch) {
+    const rawCount = countMatch[1] || countMatch[2];
+    const chinese = { 一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+    return { mode: 'count', numbers: [], count: Number(rawCount) || chinese[rawCount] };
+  }
+  return { mode: 'default', numbers: [], count: 0 };
+}
+
+function requestedScopeDirective(scope) {
+  if (scope?.mode === 'partial') return `【範圍】只解第 ${scope.numbers.join('、')} 題。`;
+  if (scope?.mode === 'count') return `【範圍】只解由上至下的前 ${scope.count} 題。`;
+  return '';
 }
 
 const AUDIT_CARD_TITLES = Object.freeze({
@@ -26,10 +39,10 @@ const AUDIT_CARD_TITLES = Object.freeze({
   general: '通用單題核對'
 });
 
-const QUESTION_ANALYSIS_SYSTEM = `你是第二段前的單題證據擷取器。讀原題、選項、表格與圖；只回傳短 memo，不重抄題目、不解題、不列答案。
+const QUESTION_ANALYSIS_SYSTEM = `你是第二段前的單題證據擷取器。讀原題、選項、表格與圖；先判斷原題是否明列選項，圖表中的成分標籤或編號除非題幹明列為選項，不要當作選項；只回傳短 memo，不重抄題目、不解題、不列答案。
 memo 最多 5 行、360 字。第一行固定：CARD=<下列標題，最多兩張>。可選卡片：${Object.values(AUDIT_CARD_TITLES).join('、')}。
-其餘依序寫：FACTS:已確認的數值、單位、圖表讀值或系統狀態；TARGET:最後任務（找錯選項、求值、比較、作圖或說明）；CHECKS:完成各子問或選項判斷必須取得的量或關係，最多五項；僅在不清楚時寫 UNCERTAIN:原因。
-CHECKS 不重抄選項、不寫公式或答案；它是第二段的完成清單。
+其餘依序寫：FACTS:已確認的數值、單位、圖表讀值或系統狀態；TARGET:最後任務（找錯選項、求值、比較、作圖或說明）；收到【已確認答案】時再寫 ANSWER_BASIS:該答案成立所需的核心概念與原題證據，答案本身不是證據；CHECKS:完成各子問或選項判斷必須取得的量或關係，最多五項；證據不足寫 UNCERTAIN:原因。
+CHECKS 不重抄選項、不寫公式或答案；它是第二段的完成清單。ANSWER_BASIS 不得直接宣稱答案正確，必須連到原題資料、圖示或定律。
 只依題意選卡；無適合卡才填「通用單題核對」。圖表必列實際讀值，不寫「查圖」。原圖最高依據，資訊不明不得猜。只回傳指定 JSON。`;
 
 const QUESTION_ANALYSIS_SCHEMA = {
@@ -44,7 +57,7 @@ const QUESTION_ANALYSIS_SCHEMA = {
 const CLOCK_REACTION_RULE_CARD = [
   'CARD=秒錶/碘鐘',
   'ORDER:n=C_stock*V_stock -> limiting/color_gate -> rate/time',
-  'IO3-HSO3 gate: frac(n_(IO_3^-))(n_(HSO_3^-)) > frac(1)(3) 才可變藍；<= frac(1)(3) 則 no_blue/time_NA，錯因=莫耳數比未達顯色條件',
+  'COLOR_GATE: 先依原題反應式與係數推導顯色物種能否累積；IO3-/HSO3-系統若題示反應相符，frac(n_(IO_3^-))(n_(HSO_3^-)) > frac(1)(3) 才可變藍；<= frac(1)(3) 則 no_blue/time_NA，錯因=莫耳數比未達顯色條件；其他秒錶系統不得套用1/3',
   'RATE_ORDER: 只用可比實驗；濃度用混合後濃度；same_threshold時才可用1/t比速率',
   'REDOX/LIMITING: 先依反應係數判還原劑、限量/過量、消耗順序',
   'I2_ACCUM: 顯色前I2不累積 => I2消耗步驟快於I2供應步驟',
@@ -125,7 +138,7 @@ const STOICHIOMETRY_LIMITING_REAGENT_RULE_CARD = [
 ].join('\n');
 
 const GAS_LAWS_WATER_DISPLACEMENT_RULE_CARD = [
-  'CARD=氣體與水上集氣',
+  'CARD=水上集氣',
   'ORDER:identify gas source -> balance/limiting if needed -> gas moles -> dry/wet -> target gas pressure -> gas law -> collection check',
   'SOURCE: 反應產氣先配平，以限量試劑求實際n_gas；禁止直接將反應物資料代PV=nRT',
   'PRESSURE: PV=nRT中的P是目標氣體分壓，不一定是容器總壓或大氣壓；混合氣體依Dalton與Pi=Xi*Ptotal',
@@ -150,7 +163,7 @@ const THERMOCHEMISTRY_RULE_CARD = [
 ].join('\n');
 
 const ORGANIC_FUNCTIONAL_GROUP_TESTS_RULE_CARD = [
-  'CARD=有機反應與官能基檢驗',
+  'CARD=有機官能基檢驗',
   'ORDER:identify all functional groups -> reagent/conditions -> reaction type -> bond or group change -> observation -> exclude alternatives -> strongest justified conclusion',
   'GATE/EVIDENCE: 同時核對官能基、試劑、酸鹼環境與加熱/光照；單一陽性現象只支持一類結構或還原性，不唯一確認完整物質',
   'UNSATURATED/AROMATIC: 烯炔可加成；苯環不等同普通C=C，通常依條件取代；溴水褪色也可能來自酚，不能單判烯炔',
@@ -161,7 +174,7 @@ const ORGANIC_FUNCTIONAL_GROUP_TESTS_RULE_CARD = [
 ].join('\n');
 
 const ORGANIC_ACYL_POLYMER_RULE_CARD = [
-  'CARD=有機酸衍生物、酸鹼與聚合',
+  'CARD=有機酸衍生物與聚合',
   'ORDER:identify carboxyl/acyl group and nucleophile -> inspect acid/base/heat/catalyst -> determine esterification, hydrolysis, acyl substitution, salt formation, or polymerization -> track product form and evidence',
   'ESTER: carboxylic acid+alcohol under acid/heat is reversible esterification；不可假設完全反應，濃H2SO4為催化/吸水條件而非固定反應物',
   'HYDROLYSIS/SAPONIFICATION: ester酸水解=>acid+alcohol；鹼水解=>carboxylate salt+alcohol，皂化較不易直接逆轉；油脂=>glycerol+fatty-acid salts',
@@ -284,68 +297,24 @@ function isChemicalEquilibrium(questionText, analysisMemo) {
   return hasEquilibriumCore && hasDecisionSignal;
 }
 
-// 新格式由審題 AI 指定路由；第二段只收到該路由的短核對包，不再整張灌入通則卡。
-const ROUTE_AUDIT_CARDS = Object.freeze({
-  clock_reaction: [
-    'CARD=秒錶/碘鐘',
-    'GATE: 先用混合後莫耳數與係數判顯色門檻，再比較時間或速率。',
-    'CHECK: 未達顯色門檻不可換算變色時間；濃度必用混合後值。'
-  ].join('\n'),
-  acid_base_calculation: [
-    'CARD=酸鹼計算',
-    'GATE: 先做中和並定位當量前、當量點或過量區，再選 pH 模型。',
-    'CHECK: 濃度用反應後莫耳數除總體積；不可平均 pH 或把弱酸鹼當完全解離。'
-  ].join('\n'),
-  chemical_equilibrium: [
-    'CARD=化學平衡',
-    'GATE: 先寫同一反應的 Q/K 式，再用擾動瞬間組成比較 Q 與 K。',
-    'CHECK: 只有溫度改變 K；分開擾動瞬間與新平衡。'
-  ].join('\n'),
-  solubility_precipitation: [
-    'CARD=溶度積與沉澱',
-    'GATE: 先求混合、稀釋與副反應後的自由離子，再比較 Qsp 與 Ksp。',
-    'CHECK: 不可用原液、總濃度或未反應前濃度直接判沉澱。'
-  ].join('\n'),
-  redox_electrochemistry: [
-    'CARD=氧化還原與電化學',
-    'GATE: 先定氧化還原半反應與電子守恆，再判電極角色、流向或產物。',
-    'CHECK: anode 必為氧化、cathode 必為還原；電子不經鹽橋。'
-  ].join('\n'),
-  stoichiometry_limiting: [
-    'CARD=化學計量與限量試劑',
-    'GATE: 先配平並轉成莫耳，比較每個反應物的 n/係數。',
-    'CHECK: 限量試劑決定反應程度與理論產量；不可直接比質量。'
-  ].join('\n'),
-  thermochemistry: [
-    'CARD=熱化學',
-    'GATE: 先對齊目標反應的方向、係數與物態，再處理 ΔH 或熱量守恆。',
-    'CHECK: q_reaction 與周圍熱量符號相反；反轉或倍乘反應式時 ΔH 同步調整。'
-  ].join('\n'),
-  organic_functional_test: [
-    'CARD=有機官能基檢驗',
-    'GATE: 同時核對官能基、試劑、酸鹼環境與加熱/光照條件。',
-    'CHECK: 單一現象只支持有限結論，不可唯一斷定完整物質。'
-  ].join('\n'),
-  organic_acyl_polymer: [
-    'CARD=有機酸衍生物與聚合',
-    'GATE: 先辨認酰基/官能基與試劑條件，再判酯化、水解、皂化或聚合。',
-    'CHECK: 分開酸鹼成鹽與共價反應；水解前後的檢驗不可混用。'
-  ].join('\n'),
-  paired_metal_oxide: [
-    'CARD=兩種金屬氧化物與原子量',
-    'GATE: 兩氧化物用同一金屬原子量與氧質量百分比建立比例。',
-    'CHECK: 指數與氧原子數須由比例求得，不可先猜化學式。'
-  ].join('\n'),
+// 所有路由與本機偵測都只讀這個權威目錄，避免完整卡與短卡各自演變。
+const AUDIT_CARDS = Object.freeze({
+  clock_reaction: CLOCK_REACTION_RULE_CARD,
+  acid_base_calculation: ACID_BASE_RULE_CARD,
+  chemical_equilibrium: CHEMICAL_EQUILIBRIUM_RULE_CARD,
+  solubility_precipitation: SOLUBILITY_PRECIPITATION_RULE_CARD,
+  redox_electrochemistry: REDOX_ELECTROCHEMISTRY_RULE_CARD,
+  stoichiometry_limiting: STOICHIOMETRY_LIMITING_REAGENT_RULE_CARD,
+  thermochemistry: THERMOCHEMISTRY_RULE_CARD,
+  organic_functional_test: ORGANIC_FUNCTIONAL_GROUP_TESTS_RULE_CARD,
+  organic_acyl_polymer: ORGANIC_ACYL_POLYMER_RULE_CARD,
+  paired_metal_oxide: PAIRED_METAL_OXIDE_ATOMIC_MASS_RULE_CARD,
   gas_mercury_column: [
     'CARD=液柱壓差與定溫封閉氣體',
     'GATE: 先以同水平面壓力求氣體絕對壓；管徑固定時 V 與氣柱長成正比。',
     'CHECK: 定溫才用 P_1V_1=P_2V_2；液面差與兩側位移必須同時追蹤。'
   ].join('\n'),
-  gas_water_collection: [
-    'CARD=水上集氣',
-    'GATE: 先依液面高低修正總壓，再由濕氣總壓扣同溫水蒸氣壓。',
-    'CHECK: 內外液面等高才可令總壓等於大氣壓。'
-  ].join('\n'),
+  gas_water_collection: GAS_LAWS_WATER_DISPLACEMENT_RULE_CARD,
   gas_liquid_phase_curve: [
     'CARD=密閉容器液氣共存與 P-T 圖',
     'GATE: 先判液體是否仍存在；液氣共存時 P=飽和蒸氣壓，液體耗盡後才可用固定 n 的 P/T。',
@@ -390,33 +359,35 @@ function buildRoutedAuditCardBlock(analysisMemo) {
   const routeIds = routeLine
     ? (routeLine[1].match(/[a-z][a-z0-9_]*/gi) || [])
     .map((value) => value.toLowerCase())
-    .filter((value) => Object.prototype.hasOwnProperty.call(ROUTE_AUDIT_CARDS, value))
+    .filter((value) => Object.prototype.hasOwnProperty.call(AUDIT_CARDS, value))
     : [];
   const ids = titledIds.length ? titledIds : routeIds;
-  const cards = [...new Set(ids)].slice(0, 2).map((id) => ROUTE_AUDIT_CARDS[id]);
-  return cards.length ? cards.join('\n\n') : (cardLine || routeLine ? ROUTE_AUDIT_CARDS.general : '');
+  const cards = [...new Set(ids)].slice(0, 2).map((id) => AUDIT_CARDS[id]);
+  return cards.length ? cards.join('\n\n') : (cardLine || routeLine ? AUDIT_CARDS.general : '');
 }
 
 function buildSelectedAuditCardBlock(analysisMemo) {
-  return buildRoutedAuditCardBlock(analysisMemo) || ROUTE_AUDIT_CARDS.general;
+  return buildRoutedAuditCardBlock(analysisMemo) || AUDIT_CARDS.general;
 }
 
 function buildLocalAuditCardBlock(questionText, analysisMemo) {
   const routed = buildRoutedAuditCardBlock(analysisMemo);
-  if (routed) return routed;
-  const cards = [];
-  if (isClockReaction(questionText, analysisMemo)) cards.push(CLOCK_REACTION_RULE_CARD);
-  if (cards.length < 3 && isPairedMetalOxideAtomicMass(questionText, analysisMemo)) cards.push(PAIRED_METAL_OXIDE_ATOMIC_MASS_RULE_CARD);
-  if (cards.length < 3 && isStoichiometryLimitingReagent(questionText, analysisMemo)) cards.push(STOICHIOMETRY_LIMITING_REAGENT_RULE_CARD);
-  if (cards.length < 3 && isThermochemistry(questionText, analysisMemo)) cards.push(THERMOCHEMISTRY_RULE_CARD);
-  if (cards.length < 3 && isOrganicFunctionalGroupTests(questionText, analysisMemo)) cards.push(ORGANIC_FUNCTIONAL_GROUP_TESTS_RULE_CARD);
-  if (cards.length < 3 && isOrganicAcylPolymer(questionText, analysisMemo)) cards.push(ORGANIC_ACYL_POLYMER_RULE_CARD);
-  if (cards.length < 3 && isGasLawsWaterDisplacement(questionText, analysisMemo)) cards.push(GAS_LAWS_WATER_DISPLACEMENT_RULE_CARD);
-  if (cards.length < 3 && isSolubilityPrecipitation(questionText, analysisMemo)) cards.push(SOLUBILITY_PRECIPITATION_RULE_CARD);
-  if (cards.length < 3 && !isSolubilityPrecipitation(questionText, analysisMemo) && isAcidBaseCalculation(questionText, analysisMemo)) cards.push(ACID_BASE_RULE_CARD);
-  if (cards.length < 3 && isRedoxElectrochemistry(questionText, analysisMemo)) cards.push(REDOX_ELECTROCHEMISTRY_RULE_CARD);
-  if (cards.length < 3 && isChemicalEquilibrium(questionText, analysisMemo)) cards.push(CHEMICAL_EQUILIBRIUM_RULE_CARD);
-  return cards.join('\n\n');
+  // 審題已選到專用卡時尊重該路由；若只選到通用／無效卡，文字題仍可由本機規則救回。
+  if (routed && !/CARD=通用單題核對/.test(routed)) return routed;
+  const ids = [];
+  const add = (id, condition) => { if (condition && ids.length < 2 && !ids.includes(id)) ids.push(id); };
+  add('clock_reaction', isClockReaction(questionText, analysisMemo));
+  add('paired_metal_oxide', isPairedMetalOxideAtomicMass(questionText, analysisMemo));
+  add('stoichiometry_limiting', isStoichiometryLimitingReagent(questionText, analysisMemo));
+  add('thermochemistry', isThermochemistry(questionText, analysisMemo));
+  add('organic_functional_test', isOrganicFunctionalGroupTests(questionText, analysisMemo));
+  add('organic_acyl_polymer', isOrganicAcylPolymer(questionText, analysisMemo));
+  add('gas_water_collection', isGasLawsWaterDisplacement(questionText, analysisMemo));
+  add('solubility_precipitation', isSolubilityPrecipitation(questionText, analysisMemo));
+  add('acid_base_calculation', !isSolubilityPrecipitation(questionText, analysisMemo) && isAcidBaseCalculation(questionText, analysisMemo));
+  add('redox_electrochemistry', isRedoxElectrochemistry(questionText, analysisMemo));
+  add('chemical_equilibrium', isChemicalEquilibrium(questionText, analysisMemo));
+  return ids.length ? ids.map((id) => AUDIT_CARDS[id]).join('\n\n') : routed;
 }
 
 window.isClockReaction = isClockReaction;
@@ -431,14 +402,21 @@ window.isOrganicAcylPolymer = isOrganicAcylPolymer;
 window.isChemicalEquilibrium = isChemicalEquilibrium;
 window.buildLocalAuditCardBlock = buildLocalAuditCardBlock;
 window.buildSelectedAuditCardBlock = buildSelectedAuditCardBlock;
+window.parseRequestedSolveScope = parseRequestedSolveScope;
+window.requestedScopeDirective = requestedScopeDirective;
 
-window.buildQuestionAnalysisUserText = function (questionText) {
+window.buildQuestionAnalysisUserText = function (questionText, opts = {}) {
   const scope = parseRequestedSolveScope(questionText);
   let questionBody = String(questionText || '').trim();
-  if (scope.mode === 'partial') questionBody += `\n\n【範圍】只解第 ${scope.numbers.join('、')} 題。`;
+  const scopeText = requestedScopeDirective(scope);
+  if (scopeText && !/【(?:指定題號|預設範圍|範圍)】/.test(questionBody)) questionBody += `\n\n${scopeText}`;
+  const confirmedAnswer = String(opts?.confirmedAnswer || '').trim();
+  const answerBlock = confirmedAnswer
+    ? `\n\n【已確認答案】${confirmedAnswer}\n先找出該答案成立所需的概念與題目證據；不得把答案本身當作證據。`
+    : '';
   return questionBody
-    ? `【題目或使用者補充】\n${questionBody}\n\n請逐一掃描選項或子題，輸出解題前必須注意的高風險問題點。`
-    : '請完整讀取圖片中的題目，逐一掃描選項或子題，輸出解題前必須注意的高風險問題點。';
+    ? `【題目或使用者補充】\n${questionBody}${answerBlock}\n\n請先判斷原題是否明列選項；只有明列選項才逐項掃描，否則只記錄題目目標與解題前必須注意的高風險問題點。`
+    : `請完整讀取圖片中的題目${answerBlock}\n\n先判斷是否明列選項；只有明列選項才逐項掃描，否則只記錄題目目標與解題前必須注意的高風險問題點。`;
 };
 
 window.parseQuestionAnalysis = function (raw) {
@@ -472,7 +450,8 @@ window.parseQuestionAnalysis = function (raw) {
 window.assembleSolveUserContent = function (questionText, analysisMemo, advancedBlock, refAnswer, opts = {}) {
   const scope = parseRequestedSolveScope(questionText);
   let questionBody = String(questionText || '').trim();
-  if (scope.mode === 'partial') questionBody += `\n\n【範圍】只解第 ${scope.numbers.join('、')} 題。`;
+  const scopeText = requestedScopeDirective(scope);
+  if (scopeText && !/【(?:指定題號|預設範圍|範圍)】/.test(questionBody)) questionBody += `\n\n${scopeText}`;
 
   const auditCardBlock = String(opts.localAuditCardBlock || buildLocalAuditCardBlock(questionBody, analysisMemo)).trim();
   const memoBlock = [String(analysisMemo || '').trim(), auditCardBlock].filter(Boolean).join('\n\n');
@@ -481,17 +460,21 @@ window.assembleSolveUserContent = function (questionText, analysisMemo, advanced
     `【本題解題備忘錄｜僅供內部參考】\n${memoBlock}`
   ];
   if (opts.mayHaveChoices) {
-    parts.push('【選項要求】若原題文字或圖片中有選項，必須以原標籤逐項輸出 choice 並分析；不可只在 answer 寫選項組合，也不可自行補造不存在的選項。');
+    parts.push('【選項要求】若原題文字或圖片中有選項，必須以原標籤逐項輸出 choice 並直接判斷正誤；choice 文字不要重述選項原文。不可只在 answer 寫選項組合，也不可自行補造不存在的選項。');
   }
   const advanced = String(advancedBlock || '').trim();
   if (advanced) parts.push(`【使用者啟用的進階設定】\n${advanced}`);
 
   const reference = String(refAnswer || '').trim();
   if (reference) {
-    const mode = opts.verifyReference
-      ? '請加強檢查關鍵數值、守恆、單位與每個選項後再對齊。'
-      : '請完成必要計算與驗算後再對齊。';
-    parts.push(`【待對齊參考答案】${reference}\n${mode}若參考答案與題目及正確推導相容，answer 與「選項分析」必須對齊；若確有矛盾，才可不對齊，且不得改寫題目條件或硬湊計算。`);
+    if (opts.answerGuided) {
+      parts.push(`【已確認答案】${reference}\n答案已確認正確。先由答案反推成立所需的概念與題目證據，再據此重建詳解；答案本身不得作為理由，題目無法支持時須指出衝突。若有選項，先建立正確選項的概念基準，再依原題順序簡潔分析全部選項。`);
+    } else {
+      const mode = opts.verifyReference
+        ? '請加強檢查關鍵數值、守恆、單位與每個選項後再對齊。'
+        : '請完成必要計算與驗算後再對齊。';
+      parts.push(`【待對齊參考答案】${reference}\n${mode}若參考答案與題目及正確推導相容，answer 與「選項分析」必須對齊；若確有矛盾，才可不對齊，且不得改寫題目條件或硬湊計算。`);
+    }
   }
 
   return {
@@ -505,7 +488,8 @@ window.buildSolveUserText = function (scopeInput, _refAnswer, opts = {}) {
   const question = String(opts.questionBody || scopeInput || '').trim();
   const scope = parseRequestedSolveScope(scopeInput || opts.questionBody);
   let text = `【題目】\n${question}`;
-  if (scope.mode === 'partial') text += `\n\n【範圍】只解第 ${scope.numbers.join('、')} 題。`;
+  const scopeText = requestedScopeDirective(scope);
+  if (scopeText && !/【(?:指定題號|預設範圍|範圍)】/.test(text)) text += `\n\n${scopeText}`;
   return text;
 };
 

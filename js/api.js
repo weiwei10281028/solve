@@ -22,7 +22,7 @@ function formatError(msg) {
   }
   if (/high demand|spikes in demand|try again later/i.test(msg)) return 'Gemini 目前請求過多，請稍後再試。';
   if (/no longer available to new users|no longer available/i.test(msg)) {
-    return '此 Gemini 模型對新 API 金鑰不可用。\n\n請在「模型」選 Gemini 3.5 Flash 或 Gemini 3.5 Flash Lite，儲存後再試。';
+    return '此 Gemini 模型對新 API 金鑰不可用。\n\n請在「模型」改選 Gemini 4 Hydrogen 或 Gemini 3.5 Flash-Lite，儲存後再試。';
   }
   if (/not found|not supported for generateContent/i.test(msg)) return '此 Gemini 模型目前不可用。請確認模型 ID。';
   if (/decommissioned|model_decommissioned/i.test(msg)) return '此 Gemini 模型已被官方下架或更名。請確認最新模型 ID。';
